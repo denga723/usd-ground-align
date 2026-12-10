@@ -39,8 +39,10 @@ where the floor is. Three ways to deal with it:
 
 ### Moving and re-timing people
 
-- **Drag a person** in the 3D view to move them across the floor. *Reset* in the Placement card
-  puts everyone back.
+- **Click a person** in the 3D view to select them. A move gizmo appears on the floor under them,
+  like the move tool in Blender: drag the red arrow to move along X, the green arrow along Y, or
+  the white ring to move freely. Click empty space or press Esc to deselect. *Reset* in the
+  Placement card puts everyone back.
 - With two or more files there is **one time bar per file** under the play slider. Drag a bar (or
   type a number of frames) to start that person earlier or later.
 

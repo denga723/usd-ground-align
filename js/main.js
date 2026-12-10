@@ -13,7 +13,7 @@ const S = {
   items: [],      // { file, scene, name }
   bakes: [],      // bakePerson() results, plus .item .label .color .obj
   ctx: null, fit: null, sol: null,
-  times: [], frame: 0, playing: false, before: false, busy: false, viewMode: 'persp',
+  times: [], frame: 0, playing: false, before: false, busy: false, viewMode: 'persp', selected: -1,
 };
 
 // ---------------------------------------------------------------- viewer
@@ -232,6 +232,7 @@ function tick(now) {
     if (S.acc >= 1) { const step = Math.floor(S.acc); S.acc -= step; S.frame = (S.frame + step) % S.times.length; updateFrame(); }
   } else S.lastT = now;
   if (controls && controls.enabled) controls.update();
+  updateGizmo();
   renderer.render(scene3, cam3);
 }
 requestAnimationFrame(tick);
@@ -399,6 +400,7 @@ async function rebuild(autoFit) {
   world.scale.setScalar(st.metersPerUnit);
   buildGround(S.ctx.unit, st.upAxis);
   for (const bk of S.bakes) { if (bk.obj) disposePersonObjects(bk.obj); bk.obj = buildPersonObjects(bk); }
+  S.selected = -1; orientGizmo();
   // people controls
   const ref = $('reference'), keep = ref.value; ref.innerHTML = '';
   S.bakes.forEach((bk, i) => { const o = document.createElement('option'); o.value = i; o.textContent = bk.label; ref.appendChild(o); });
@@ -539,45 +541,128 @@ function updateTracks() {
   }
 }
 
-// ---------------------------------------------------------------- drag a person on the floor
+// ---------------------------------------------------------------- move gizmo
+// Click a person to select them. A gizmo appears on the floor under their hips, like the move tool
+// in Blender: the red arrow moves along X, the green arrow along Y, the white ring moves freely.
 const raycaster = new THREE.Raycaster(); raycaster.params.Line = { threshold: 0.06 };
-let dragging = null;
+const gizmo = new THREE.Group(); gizmo.visible = false; world.add(gizmo);
+const handles = [];
+const HOVER = 0xfff06a;
+const gizmoMat = (color, opacity = 1) => new THREE.MeshBasicMaterial({ color, depthTest: false, depthWrite: false, transparent: true, opacity, side: THREE.DoubleSide });
+function makeArrow(color, name) {
+  const g = new THREE.Group();
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.7, 12), gizmoMat(color)); shaft.position.y = 0.53;
+  const head = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.2, 16), gizmoMat(color)); head.position.y = 0.98;
+  const grab = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.92, 8), gizmoMat(color, 0)); grab.position.y = 0.62;   // fat invisible target
+  for (const m of [shaft, head, grab]) { m.renderOrder = 20; m.userData.handle = name; }
+  g.add(shaft, head, grab); g.userData = { parts: [shaft, head], color, name };
+  handles.push(grab);
+  return g;
+}
+const arrowX = makeArrow(0xff4d5a, 'x'), arrowY = makeArrow(0x6fdc5a, 'y');
+const ring = new THREE.Mesh(new THREE.RingGeometry(0.1, 0.135, 40), gizmoMat(0xffffff));
+const disc = new THREE.Mesh(new THREE.CircleGeometry(0.135, 24), gizmoMat(0xffffff, 0.14));
+const center = new THREE.Group(); center.add(disc, ring); center.userData = { parts: [ring], color: 0xffffff, name: 'free' };
+for (const m of [ring, disc]) { m.renderOrder = 21; m.userData.handle = 'free'; }
+handles.push(disc);
+gizmo.add(arrowX, arrowY, center);
+// the two floor axes in grounded space: X, and Y (Z-up stages) or Z (Y-up stages)
+const floorAxes = () => ({ x: [1, 0, 0], y: S.ctx.basis.upAxis === 'Z' ? [0, 1, 0] : [0, 0, 1] });
+function orientGizmo() {
+  arrowX.rotation.set(0, 0, -Math.PI / 2);                       // cylinder axis (local Y) onto +X
+  if (S.ctx.basis.upAxis === 'Z') arrowY.rotation.set(0, 0, 0); else arrowY.rotation.set(Math.PI / 2, 0, 0);
+}
+function updateGizmo() {
+  const i = S.selected, bk = S.bakes[i];
+  if (i === undefined || i < 0 || !bk || !S.sol || S.before) { gizmo.visible = false; return; }
+  const f = frameOf(bk), up = S.ctx.basis.up;
+  const p = mat.point(personMatrix(i, f), bk.root[f * 3], bk.root[f * 3 + 1], bk.root[f * 3 + 2]);
+  const h = p[0] * up[0] + p[1] * up[1] + p[2] * up[2];
+  gizmo.position.set(p[0] - h * up[0], p[1] - h * up[1], p[2] - h * up[2]);      // on the floor, under the hips
+  const mpu = 1 / S.ctx.unit;
+  const d = Math.hypot(cam3.position.x - gizmo.position.x * mpu, cam3.position.y - gizmo.position.y * mpu, cam3.position.z - gizmo.position.z * mpu);
+  gizmo.scale.setScalar(d * 0.13 * Math.tan(cam3.fov * Math.PI / 360) / Math.tan(20 * Math.PI / 180) / cam3.zoom * S.ctx.unit);   // constant size on screen
+  center.quaternion.copy(cam3.quaternion);                                         // the ring faces the viewer
+  gizmo.visible = true;
+}
+function select(i) {
+  S.selected = i;
+  S.bakes.forEach((bk, k) => bk.obj && bk.obj.skel.material.color.set(k === i ? HOVER : 0xffffff));
+  updateGizmo();
+}
+let dragging = null, downAt = null, hovered = null;
 function pointerRay(e) {
   const r = renderer.domElement.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), cam3);
 }
-function showMoves() {
-  const u = S.ctx ? S.ctx.unit : 1, parts = [];
-  S.bakes.forEach((bk) => { const m = bk.move; if (m[0] || m[1] || m[2]) parts.push(bk.label + ': ' + m.filter((_, k) => S.ctx.basis.up[k] === 0).map((v) => (v / u >= 0 ? '+' : '') + (v / u).toFixed(2)).join(', ') + ' m'); });
-  $('moveInfo').textContent = parts.length ? 'Moved on the floor — ' + parts.join(' · ') : 'Drag a person in the 3D view to move them on the floor.';
+function pickHandle(e) {
+  if (!gizmo.visible) return null;
+  pointerRay(e); gizmo.updateMatrixWorld(true);
+  const hit = raycaster.intersectObjects(handles, false)[0];
+  return hit ? hit.object.userData.handle : null;
 }
-// registered before the orbit controls exist, so it runs first and can switch them off for this drag
-renderer.domElement.addEventListener('pointerdown', (e) => {
-  if (!S.sol || S.before || e.button !== 0 || !S.bakes.length) return;
+function pickPerson(e) {
   pointerRay(e);
   const targets = [];
   S.bakes.forEach((bk, i) => { const o = bk.obj.mesh && bk.obj.mesh.visible ? bk.obj.mesh : bk.obj.skel; o.geometry.computeBoundingSphere(); o.userData.person = i; targets.push(o); });
   const hit = raycaster.intersectObjects(targets, false)[0];
-  if (!hit) return;
-  const up = new THREE.Vector3(...S.ctx.basis.up);
-  dragging = { i: hit.object.userData.person, plane: new THREE.Plane().setFromNormalAndCoplanarPoint(up, hit.point), start: hit.point.clone(), base: [...S.bakes[hit.object.userData.person].move], id: e.pointerId };
-  if (controls) controls.enabled = false;
-  renderer.domElement.setPointerCapture(e.pointerId);
-  renderer.domElement.style.cursor = 'grabbing';
+  return hit ? hit.object.userData.person : -1;
+}
+function setHover(name) {
+  if (hovered === name) return;
+  hovered = name;
+  for (const g of [arrowX, arrowY, center]) for (const m of g.userData.parts) m.material.color.set(g.userData.name === name ? HOVER : g.userData.color);
+  if (!dragging) renderer.domElement.style.cursor = name ? 'grab' : '';
+}
+function showMoves() {
+  const u = S.ctx ? S.ctx.unit : 1, parts = [];
+  S.bakes.forEach((bk) => { const m = bk.move; if (m[0] || m[1] || m[2]) parts.push(bk.label + ': ' + m.filter((_, k) => S.ctx.basis.up[k] === 0).map((v) => (v / u >= 0 ? '+' : '') + (v / u).toFixed(2)).join(', ') + ' m'); });
+  $('moveInfo').textContent = parts.length ? 'Moved on the floor — ' + parts.join(' · ') : 'Click a person, then drag the red (X) or green (Y) arrow, or the white ring, to move them on the floor.';
+}
+// registered before the orbit controls exist, so it runs first and can switch them off for a gizmo drag
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (!S.sol || S.before || e.button !== 0 || !S.bakes.length) return;
+  downAt = [e.clientX, e.clientY];
+  const handle = pickHandle(e);
+  if (handle) {
+    const up = new THREE.Vector3(...S.ctx.basis.up), at = gizmo.getWorldPosition(new THREE.Vector3());
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(up, at);
+    const start = raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+    if (!start) return;
+    dragging = { i: S.selected, mode: handle, plane, start, base: [...S.bakes[S.selected].move] };
+    if (controls) controls.enabled = false;
+    renderer.domElement.setPointerCapture(e.pointerId);
+    renderer.domElement.style.cursor = 'grabbing';
+    return;
+  }
+  const person = pickPerson(e);
+  if (person >= 0) { select(person); downAt = null; }
 });
 renderer.domElement.addEventListener('pointermove', (e) => {
-  if (!dragging) return;
+  if (!dragging) { if (!e.buttons && S.sol && !S.before) setHover(pickHandle(e)); return; }
   pointerRay(e);
   const p = raycaster.ray.intersectPlane(dragging.plane, new THREE.Vector3());
   if (!p) return;
-  const u = S.ctx.unit, up = S.ctx.basis.up, d = [(p.x - dragging.start.x) * u, (p.y - dragging.start.y) * u, (p.z - dragging.start.z) * u];
+  const u = S.ctx.unit, up = S.ctx.basis.up;
+  let d = [(p.x - dragging.start.x) * u, (p.y - dragging.start.y) * u, (p.z - dragging.start.z) * u];
   const along = d[0] * up[0] + d[1] * up[1] + d[2] * up[2];
-  S.bakes[dragging.i].move = [dragging.base[0] + d[0] - along * up[0], dragging.base[1] + d[1] - along * up[1], dragging.base[2] + d[2] - along * up[2]];
+  d = [d[0] - along * up[0], d[1] - along * up[1], d[2] - along * up[2]];          // stay on the floor
+  if (dragging.mode !== 'free') {                                                   // keep only the part along the arrow
+    const a = floorAxes()[dragging.mode], t = d[0] * a[0] + d[1] * a[1] + d[2] * a[2];
+    d = [a[0] * t, a[1] * t, a[2] * t];
+  }
+  S.bakes[dragging.i].move = [dragging.base[0] + d[0], dragging.base[1] + d[1], dragging.base[2] + d[2]];
   updateTrails(); updateFrame(); showMoves();
 });
-const endDrag = () => { if (!dragging) return; dragging = null; renderer.domElement.style.cursor = ''; if (controls) controls.enabled = S.viewMode !== 'camera'; };
+const endDrag = (e) => {
+  if (dragging) { dragging = null; renderer.domElement.style.cursor = hovered ? 'grab' : ''; if (controls) controls.enabled = S.viewMode !== 'camera'; return; }
+  // a plain click on empty space clears the selection
+  if (downAt && e && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 4 && S.selected >= 0 && pickPerson(e) < 0) select(-1);
+  downAt = null;
+};
 renderer.domElement.addEventListener('pointerup', endDrag);
-renderer.domElement.addEventListener('pointercancel', endDrag);
+renderer.domElement.addEventListener('pointercancel', () => endDrag(null));
+window.addEventListener('keydown', (e) => { if (e.code === 'Escape' && S.selected >= 0) select(-1); });
 $('resetMoves').onclick = () => { for (const bk of S.bakes) bk.move = [0, 0, 0]; if (S.sol) { updateTrails(); updateFrame(); } showMoves(); };
 
 // ---------------------------------------------------------------- export
@@ -660,5 +745,5 @@ if (q) (async () => {
 }
 
 resize();
-S.api = { updateFrame, updateTrails, setView, applySolve, setBefore, drawChart, resize, renderer, scene3, cam3, setOffset };
+S.api = { updateFrame, updateTrails, setView, applySolve, setBefore, drawChart, resize, renderer, scene3, cam3, setOffset, select, gizmo };
 window.__app = S; // for debugging in the console
