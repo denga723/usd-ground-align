@@ -246,7 +246,7 @@ function drawChart() {
   const toCm = 100 / S.ctx.unit, band = S.ctx.opts.band * 100;
   const L = 44, R = 8, T = 8, B = 16, n = S.times.length;
   let lo = -8, hi = 20;
-  S.sol.people.forEach((p) => { for (const a of [p.height, p.rawHeight]) for (let f = 0; f < a.length; f++) { const v = a[f] * toCm; if (v < lo) lo = v; if (v > hi) hi = v; } });
+  S.sol.people.forEach((p) => { for (const a of (S.hideRaw ? [p.height] : [p.height, p.rawHeight])) for (let f = 0; f < a.length; f++) { const v = a[f] * toCm; if (v < lo) lo = v; if (v > hi) hi = v; } });
   lo = Math.max(lo, -120); hi = Math.min(hi, 120); const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
   const X = (i) => L + (w - L - R) * (n > 1 ? i / (n - 1) : 0), Y = (v) => T + (h - T - B) * (1 - (Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo));
   g.fillStyle = 'rgba(99,209,136,0.10)'; g.fillRect(L, Y(band), w - L - R, Y(-band) - Y(band));
@@ -262,7 +262,7 @@ function drawChart() {
       for (let f = 0; f < bk.F; f++) { const x = X(f + off), y = Y(a[f] * toCm); if (f) g.lineTo(x, y); else g.moveTo(x, y); }
       g.stroke(); g.globalAlpha = 1;
     };
-    if (p.depth) line(p.rawHeight, 0.3, 1);   // as tracked
+    if (p.depth && !S.hideRaw) line(p.rawHeight, 0.3, 1);   // as tracked
     line(p.height, 1, 1.5);
   });
   g.strokeStyle = '#e6e8ec'; g.lineWidth = 1; g.beginPath(); g.moveTo(X(S.frame), T); g.lineTo(X(S.frame), h - B); g.stroke();
