@@ -4,6 +4,8 @@ Put motion-tracked USD characters on the ground before they go into a DCC.
 
 把由视频做动作追踪得到的 USD 角色"放到地面上"，再送进 Blender / Maya / Houdini / Unreal。
 
+**Open the tool: https://denga723.github.io/usd-ground-align/**
+
 Video-to-motion trackers (SAM 3D Body, WHAM, GVHMR and friends) usually export the character in
 **camera space**: the motion looks right through the shot camera, but the floor is tilted and
 floating somewhere in space. This page finds the floor, rotates and moves the whole scene
