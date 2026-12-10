@@ -12,6 +12,7 @@ export const identifier = (s) => { let r = s.replace(/[^A-Za-z0-9_]/g, '_'); if 
 export const GROUND_OP = 'xformOp:transform:groundAlign';
 const SCALE_OP = 'xformOp:transform:sharedFloor';
 const DEPTH_OP = 'xformOp:translate:depthFix';
+const MOVE_OP = 'xformOp:translate:placement';
 
 // A tiny tree of "over" prims that prints itself as usda.
 class Node {
@@ -33,19 +34,21 @@ class Node {
 
 const NOT_XFORMABLE = new Set(['', 'Scope', 'Material', 'Shader', 'NodeGraph', 'SkelAnimation', 'BlendShape', 'GeomSubset']);
 
-// items: [{ scene, fileName, people: [{ person, sol }] }]   (sol = entry of solve().people)
+// items: [{ scene, fileName, offset, people: [{ person, sol, move }] }]   (sol = entry of solve().people)
+// offset: time shift of that file in frames (merge only); move: shift on the floor, in grounded space
 // result: output of solve()
 export function buildLayer(items, result, opts = {}) {
   const first = items[0].scene.stage;
   const merge = items.length > 1;
-  const start = Math.min(...items.map((i) => i.scene.start)), end = Math.max(...items.map((i) => i.scene.end));
+  const off = (i) => (merge ? Math.round(i.offset || 0) : 0);
+  const start = Math.min(...items.map((i) => i.scene.start + off(i))), end = Math.max(...items.map((i) => i.scene.end + off(i)));
   const G = result.G;
   const warnings = [];
   const roots = [];
   let defaultPrim;
 
   // ops for one person, placed on that person's SkelRoot prim
-  const personOps = (node, stage, person, sol, frames) => {
+  const personOps = (node, stage, person, sol, frames, move, shift = 0) => {
     const path = person.skelRoot;
     const existing = stage.xformOps(path);
     const order = [];
@@ -53,6 +56,12 @@ export function buildLayer(items, result, opts = {}) {
     const parent = stage.parentOf(path);
     const P = parent === '/' ? mat.ident() : stage.world(parent, frames[0]);
     const isId = sol.pre.every((v, i) => Math.abs(v - (i % 5 === 0 ? 1 : 0)) < 1e-12);
+    if (move && (move[0] || move[1] || move[2])) {
+      // a shift on the floor, given in grounded space; express it in the SkelRoot's parent space
+      const d = mat.dir(mat.inv(mat.mul(P, G)), move[0], move[1], move[2]);
+      node.lines.push(`double3 ${MOVE_OP} = (${num(d[0])}, ${num(d[1])}, ${num(d[2])})`);
+      order.push(MOVE_OP);
+    }
     if (!isId) {
       const local = mat.mul(mat.mul(P, sol.pre), mat.inv(P));
       node.lines.push(`matrix4d ${SCALE_OP} = ${matrixText(local)}`);
@@ -61,7 +70,7 @@ export function buildLayer(items, result, opts = {}) {
     if (sol.depth && sol.depth.some((v) => Math.abs(v) > 1e-7)) {
       // per-frame move along the camera's line of sight, given in stage space; express it in the SkelRoot's parent space
       const Pi = mat.inv(P), rows = [];
-      for (let f = 0; f < frames.length; f++) { const d = mat.dir(Pi, sol.depth[f * 3] || 0, sol.depth[f * 3 + 1] || 0, sol.depth[f * 3 + 2] || 0); rows.push(`    ${frames[f]}: (${num(+d[0].toFixed(6))}, ${num(+d[1].toFixed(6))}, ${num(+d[2].toFixed(6))}),`); }
+      for (let f = 0; f < frames.length; f++) { const d = mat.dir(Pi, sol.depth[f * 3] || 0, sol.depth[f * 3 + 1] || 0, sol.depth[f * 3 + 2] || 0); rows.push(`    ${frames[f] + shift}: (${num(+d[0].toFixed(6))}, ${num(+d[1].toFixed(6))}, ${num(+d[2].toFixed(6))}),`); }
       node.lines.push(`double3 ${DEPTH_OP}.timeSamples = {\n${rows.join('\n')}\n}`);
       order.push(DEPTH_OP);
     }
@@ -95,11 +104,11 @@ export function buildLayer(items, result, opts = {}) {
       n._order = [GROUND_OP].concat(rp.xformOpOrder);
       n.lines.push(`matrix4d ${GROUND_OP} = ${matrixText(G)}`);
     }
-    for (const { person, sol } of people) {
+    for (const { person, sol, move } of people) {
       const parts = person.skelRoot.split('/').filter(Boolean);
       if (!tree.has(parts[0])) tree.set(parts[0], new Node(parts[0]));
       const node = tree.get(parts[0]).at(parts.slice(1));
-      const order = personOps(node, stage, person, sol, scene.frames);
+      const order = personOps(node, stage, person, sol, scene.frames, move);
       if (order) node._order = node._order ? [GROUND_OP, ...order] : order;
     }
     const finish = (n) => { if (n._order) n.lines.push(`uniform token[] xformOpOrder = ${tokenArray([...new Set(n._order)])}`); n.kids.forEach(finish); };
@@ -111,7 +120,8 @@ export function buildLayer(items, result, opts = {}) {
     world.lines.push(`uniform token[] xformOpOrder = ${tokenArray([GROUND_OP])}`);
     defaultPrim = 'World';
     const used = new Set();
-    items.forEach(({ scene, fileName, people }, fi) => {
+    items.forEach((item, fi) => {
+      const { scene, fileName, people } = item, shift = off(item);
       const stage = scene.stage;
       const base = identifier(fileName.replace(/\.[^.]+$/, ''));
       const xformRoots = scene.rootPrims.filter((rp) => !NOT_XFORMABLE.has(rp.typeName) || scene.rootPrims.length === 1);
@@ -121,15 +131,16 @@ export function buildLayer(items, result, opts = {}) {
         let name = xformRoots.length === 1 ? base : `${base}_${rp.name}`;
         while (used.has(name)) name += '_'; used.add(name);
         const n = world.child(name); n.head = 'def';
-        n.meta.push(`prepend references = @./${fileName}@</${rp.name}>`);
+        // a layer offset moves this file's whole animation in time
+        n.meta.push(`prepend references = @./${fileName}@</${rp.name}>` + (shift ? ` (offset = ${shift})` : ''));
         nodes.set(rp.name, n);
       }
-      for (const { person, sol } of people) {
+      for (const { person, sol, move } of people) {
         const parts = person.skelRoot.split('/').filter(Boolean);
         const rootNode = nodes.get(parts[0]);
         if (!rootNode) { warnings.push(`${fileName}: ${person.skelRoot} is outside the referenced prims.`); continue; }
         const node = rootNode.at(parts.slice(1));
-        const order = personOps(node, stage, person, sol, scene.frames);
+        const order = personOps(node, stage, person, sol, scene.frames, move, shift);
         if (order) node.lines.push(`uniform token[] xformOpOrder = ${tokenArray(order)}`);
       }
       // keep the camera of the first file only

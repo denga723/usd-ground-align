@@ -37,6 +37,16 @@ where the floor is. Three ways to deal with it:
 | **Move up / down** | Keeps size and tracked distance, moves the person straight onto the floor. |
 | **Off** | Keeps everything exactly as tracked. Only the reference person is guaranteed to touch the floor. |
 
+### Moving and re-timing people
+
+- **Drag a person** in the 3D view to move them across the floor. *Reset* in the Placement card
+  puts everyone back.
+- With two or more files there is **one time bar per file** under the play slider. Drag a bar (or
+  type a number of frames) to start that person earlier or later.
+
+Both are written into the export: a translate on that person's skeleton root, and a layer offset on
+the reference to that file.
+
 ## How the floor is found
 
 Taking the median height of the feet is the obvious idea, and it breaks in three ways: the

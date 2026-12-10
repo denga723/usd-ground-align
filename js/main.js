@@ -96,11 +96,14 @@ function personMatrix(i, f) {
   if (S.before || !S.sol) return mat.ident();
   const p = S.sol.people[i];
   let m = mat.mul(p.pre, S.sol.G);
+  const mv = S.bakes[i].move; if (mv[0] || mv[1] || mv[2]) m = mat.mul(m, mat.translate(mv[0], mv[1], mv[2]));
   if (p.depth) m = mat.mul(mat.translate(p.depth[f * 3], p.depth[f * 3 + 1], p.depth[f * 3 + 2]), m);
   return m;
 }
 const sceneMatrix = () => (S.before || !S.sol ? mat.ident() : S.sol.G);
-const frameOf = (bk) => Math.min(bk.F - 1, Math.max(0, S.times[S.frame] - bk.item.scene.start));
+const frameOf = (bk) => Math.min(bk.F - 1, Math.max(0, S.times[S.frame] - bk.item.offset - bk.item.scene.start));
+// the file whose camera is shown and exported: the reference person's, if it has one
+function camItem() { const r = S.sol ? S.bakes[S.sol.ref]?.item : null; return r && r.scene.cameras.length ? r : S.items.find((x) => x.scene.cameras.length); }
 
 function updateFrame() {
   if (!S.bakes.length) return;
@@ -133,10 +136,10 @@ function updateFrame() {
     }
   });
   // shot camera frustum
-  const sc = S.items[0]?.scene, cam = sc?.cameras[0];
+  const ci = camItem(), sc = ci?.scene, cam = sc?.cameras[0];
   shotCam.visible = !!cam && S.viewMode !== 'camera';
   if (cam) {
-    const t = Math.min(sc.end, Math.max(sc.start, S.times[S.frame]));
+    const t = Math.min(sc.end, Math.max(sc.start, S.times[S.frame] - ci.offset));
     const m = mat.mul(cam.world(t), sceneMatrix());
     const hw = cam.horizontalAperture / (2 * cam.focalLength), hh = cam.verticalAperture / (2 * cam.focalLength), d = 0.5 * unit;
     const c = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([x, y]) => mat.point(m, x * d, y * d, -d));
@@ -149,6 +152,7 @@ function updateFrame() {
   setRowMatrix(ground, S.before && S.sol ? mat.inv(S.sol.G) : mat.ident());
   $('frameLabel').textContent = `frame ${S.times[S.frame]} · ${(S.frame / S.ctx.fps).toFixed(2)} s`;
   $('scrub').value = S.frame;
+  updateTracks();
   drawChart();
 }
 
@@ -182,9 +186,10 @@ function sceneCenter() {
   return { c: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2], r: Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 };
 }
 function applyShotCamera() {
-  const sc = S.items[0].scene, cam = sc.cameras[0]; if (!cam) return;
+  const ci = camItem(); if (!ci) return;
+  const sc = ci.scene, cam = sc.cameras[0];
   const mpu = 1 / S.ctx.unit;
-  const t = Math.min(sc.end, Math.max(sc.start, S.times[S.frame]));
+  const t = Math.min(sc.end, Math.max(sc.start, S.times[S.frame] - ci.offset));
   const m = mat.mul(cam.world(t), sceneMatrix());
   const f = v3.norm(mat.dir(m, 0, 0, -1)), u = v3.norm(mat.dir(m, 0, 1, 0));
   cam3.fov = 2 * Math.atan(cam.verticalAperture / (2 * cam.focalLength)) * 180 / Math.PI;
@@ -222,7 +227,7 @@ function setView(mode) {
 
 function tick(now) {
   requestAnimationFrame(tick);
-  if (S.playing && S.times.length > 1) {
+  if (S.playing && S.ctx && S.times.length > 1) {
     const dt = (now - (S.lastT || now)) / 1000; S.lastT = now; S.acc = (S.acc || 0) + dt * S.ctx.fps;
     if (S.acc >= 1) { const step = Math.floor(S.acc); S.acc -= step; S.frame = (S.frame + step) % S.times.length; updateFrame(); }
   } else S.lastT = now;
@@ -250,7 +255,7 @@ function drawChart() {
   const stepY = (hi - lo) > 120 ? 50 : (hi - lo) > 50 ? 20 : 10;
   for (let v = Math.ceil(lo / stepY) * stepY; v <= hi; v += stepY) { g.fillText(v + ' cm', L - 6, Y(v)); if (v) { g.strokeStyle = '#2a2f38'; g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(w - R, Y(v)); g.stroke(); } }
   S.bakes.forEach((bk, i) => {
-    const p = S.sol.people[i], off = bk.item.scene.start - S.times[0];
+    const p = S.sol.people[i], off = bk.item.scene.start + bk.item.offset - S.times[0];
     if (!p) return;
     const line = (a, alpha, width) => {
       g.globalAlpha = alpha; g.strokeStyle = css(bk.color); g.lineWidth = width; g.beginPath();
@@ -306,11 +311,11 @@ async function addFiles(fileList) {
       setBusy(`Reading ${file.name}…`); await nextPaint();
       const scene = loadScene(await file.arrayBuffer(), file.name);
       if (!scene.people.length) { msg('fileMsgs', 'bad', `${file.name}: no skeleton found. This tool needs a UsdSkel skeleton with animation.`); continue; }
-      const item = { file, scene, name: file.name };
+      const item = { file, scene, name: file.name, offset: 0 };
       S.items.push(item);
       for (const person of scene.people) {
         const bk = await bakePerson(person, (p) => setBusy(`Sampling the body in ${file.name}… ${Math.round(p * 100)}%`));
-        bk.item = item;
+        bk.item = item; bk.move = [0, 0, 0];
         bk.label = file.name.replace(/\.[^.]+$/, '').replace(/_scene$/, '') + (scene.people.length > 1 ? ' · ' + person.skelPath.split('/').pop() : '');
         S.bakes.push(bk);
       }
@@ -383,10 +388,9 @@ async function rebuild(autoFit) {
   if (cam && cam.travel / S.ctx.unit > 0.3) msg('fileMsgs', 'warn', 'The camera moves through the scene. The fit still works if the tracking is in one consistent world space, but "Scale about camera" is not meaningful.');
 
   // timeline
-  const start = Math.min(...S.items.map((i) => i.scene.start)), end = Math.max(...S.items.map((i) => i.scene.end));
-  S.times = []; for (let t = start; t <= end; t++) S.times.push(t);
-  S.frame = Math.min(S.frame, S.times.length - 1);
-  $('scrub').max = S.times.length - 1;
+  if (S.items.length < 2) for (const it of S.items) it.offset = 0;
+  recomputeTimes();
+  buildTracks();
 
   // 3D objects
   cam3.up.set(...S.ctx.basis.up);
@@ -482,6 +486,100 @@ function applySolve(resetView) {
   if (resetView) setView(S.viewMode === 'camera' ? 'persp' : S.viewMode); else updateFrame();
 }
 
+// ---------------------------------------------------------------- time tracks (one bar per file)
+function recomputeTimes(keepTime) {
+  const start = Math.min(...S.items.map((i) => i.scene.start + i.offset)), end = Math.max(...S.items.map((i) => i.scene.end + i.offset));
+  S.times = []; for (let t = start; t <= end; t++) S.times.push(t);
+  S.frame = keepTime === undefined ? Math.min(S.frame, S.times.length - 1) : Math.min(S.times.length - 1, Math.max(0, keepTime - start));
+  $('scrub').max = S.times.length - 1;
+}
+// the axis of the tracks is fixed (half a clip of room on both sides), so bars do not jump while dragged
+function trackAxis() {
+  const lo = Math.min(...S.items.map((i) => i.scene.start)), hi = Math.max(...S.items.map((i) => i.scene.end)), len = Math.max(1, hi - lo);
+  return { a0: lo - len * 0.5, a1: hi + len * 0.5 };
+}
+function setOffset(item, value) {
+  const { a0, a1 } = trackAxis(), now = S.times[S.frame];
+  item.offset = Math.round(Math.min(a1 - item.scene.end, Math.max(a0 - item.scene.start, value || 0)));
+  recomputeTimes(now);
+  updateFrame();
+}
+function buildTracks() {
+  const box = $('tracks'); box.innerHTML = '';
+  box.style.display = S.items.length > 1 ? 'block' : 'none';
+  if (S.items.length < 2) return;
+  for (const item of S.items) {
+    const color = css(S.bakes.find((b) => b.item === item)?.color ?? 0x888888);
+    const row = document.createElement('div'); row.className = 'track';
+    const tl = document.createElement('span'); tl.className = 'tl'; tl.textContent = item.name.replace(/\.[^.]+$/, ''); tl.title = item.name; tl.style.color = color;
+    const lane = document.createElement('div'); lane.className = 'lane';
+    const clip = document.createElement('div'); clip.className = 'clip'; clip.style.background = color;
+    const head = document.createElement('div'); head.className = 'head';
+    const inp = document.createElement('input'); inp.type = 'number'; inp.step = 1; inp.title = 'Start this person later (+) or earlier (-), in frames';
+    const unit = document.createElement('small'); unit.textContent = 'f';
+    lane.append(clip, head); row.append(tl, lane, inp, unit); box.appendChild(row);
+    item.ui = { clip, head, inp };
+    inp.addEventListener('change', () => setOffset(item, parseFloat(inp.value)));
+    let base = null;
+    clip.addEventListener('pointerdown', (e) => { clip.setPointerCapture(e.pointerId); base = { x: e.clientX, off: item.offset }; e.preventDefault(); });
+    clip.addEventListener('pointermove', (e) => { if (!base) return; const { a0, a1 } = trackAxis(); setOffset(item, base.off + (e.clientX - base.x) / lane.clientWidth * (a1 - a0)); });
+    const end = () => { base = null; }; clip.addEventListener('pointerup', end); clip.addEventListener('pointercancel', end);
+  }
+  updateTracks();
+}
+function updateTracks() {
+  if (S.items.length < 2) return;
+  const { a0, a1 } = trackAxis(), w = a1 - a0;
+  for (const item of S.items) {
+    if (!item.ui) continue;
+    item.ui.clip.style.left = (100 * (item.scene.start + item.offset - a0) / w) + '%';
+    item.ui.clip.style.width = (100 * (item.scene.end - item.scene.start) / w) + '%';
+    item.ui.head.style.left = (100 * (S.times[S.frame] - a0) / w) + '%';
+    if (document.activeElement !== item.ui.inp) item.ui.inp.value = item.offset;
+  }
+}
+
+// ---------------------------------------------------------------- drag a person on the floor
+const raycaster = new THREE.Raycaster(); raycaster.params.Line = { threshold: 0.06 };
+let dragging = null;
+function pointerRay(e) {
+  const r = renderer.domElement.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), cam3);
+}
+function showMoves() {
+  const u = S.ctx ? S.ctx.unit : 1, parts = [];
+  S.bakes.forEach((bk) => { const m = bk.move; if (m[0] || m[1] || m[2]) parts.push(bk.label + ': ' + m.filter((_, k) => S.ctx.basis.up[k] === 0).map((v) => (v / u >= 0 ? '+' : '') + (v / u).toFixed(2)).join(', ') + ' m'); });
+  $('moveInfo').textContent = parts.length ? 'Moved on the floor — ' + parts.join(' · ') : 'Drag a person in the 3D view to move them on the floor.';
+}
+// registered before the orbit controls exist, so it runs first and can switch them off for this drag
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (!S.sol || S.before || e.button !== 0 || !S.bakes.length) return;
+  pointerRay(e);
+  const targets = [];
+  S.bakes.forEach((bk, i) => { const o = bk.obj.mesh && bk.obj.mesh.visible ? bk.obj.mesh : bk.obj.skel; o.geometry.computeBoundingSphere(); o.userData.person = i; targets.push(o); });
+  const hit = raycaster.intersectObjects(targets, false)[0];
+  if (!hit) return;
+  const up = new THREE.Vector3(...S.ctx.basis.up);
+  dragging = { i: hit.object.userData.person, plane: new THREE.Plane().setFromNormalAndCoplanarPoint(up, hit.point), start: hit.point.clone(), base: [...S.bakes[hit.object.userData.person].move], id: e.pointerId };
+  if (controls) controls.enabled = false;
+  renderer.domElement.setPointerCapture(e.pointerId);
+  renderer.domElement.style.cursor = 'grabbing';
+});
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  pointerRay(e);
+  const p = raycaster.ray.intersectPlane(dragging.plane, new THREE.Vector3());
+  if (!p) return;
+  const u = S.ctx.unit, up = S.ctx.basis.up, d = [(p.x - dragging.start.x) * u, (p.y - dragging.start.y) * u, (p.z - dragging.start.z) * u];
+  const along = d[0] * up[0] + d[1] * up[1] + d[2] * up[2];
+  S.bakes[dragging.i].move = [dragging.base[0] + d[0] - along * up[0], dragging.base[1] + d[1] - along * up[1], dragging.base[2] + d[2] - along * up[2]];
+  updateTrails(); updateFrame(); showMoves();
+});
+const endDrag = () => { if (!dragging) return; dragging = null; renderer.domElement.style.cursor = ''; if (controls) controls.enabled = S.viewMode !== 'camera'; };
+renderer.domElement.addEventListener('pointerup', endDrag);
+renderer.domElement.addEventListener('pointercancel', endDrag);
+$('resetMoves').onclick = () => { for (const bk of S.bakes) bk.move = [0, 0, 0]; if (S.sol) { updateTrails(); updateFrame(); } showMoves(); };
+
 // ---------------------------------------------------------------- export
 function outputBase() {
   const names = S.items.map((i) => i.name.replace(/\.[^.]+$/, ''));
@@ -491,7 +589,7 @@ function outputBase() {
   return (p.length >= 2 ? p : names[0]) + '_merged_grounded';
 }
 function layerText() {
-  const items = S.items.map((it) => ({ scene: it.scene, fileName: it.name, people: S.bakes.map((b, i) => ({ person: b.person, sol: S.sol.people[i], b })).filter((x) => x.b.item === it) }));
+  const items = S.items.map((it) => ({ scene: it.scene, fileName: it.name, offset: it.offset, people: S.bakes.map((b, i) => ({ person: b.person, sol: S.sol.people[i], move: b.move, b })).filter((x) => x.b.item === it) }));
   // the reference person's file goes first so its camera is the one that is kept
   const refItem = S.bakes[S.sol.ref].item; items.sort((a, b) => (b.scene === refItem.scene) - (a.scene === refItem.scene));
   return buildLayer(items, S.sol, { up: S.ctx.basis.up });
@@ -562,4 +660,5 @@ if (q) (async () => {
 }
 
 resize();
+S.api = { updateFrame, updateTrails, setView, applySolve, setBefore, drawChart, resize, renderer, scene3, cam3, setOffset };
 window.__app = S; // for debugging in the console

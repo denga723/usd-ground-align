@@ -67,6 +67,15 @@
   .time .ctl { display: flex; gap: 8px; align-items: center; }
   .time input[type=range] { flex: 1; accent-color: var(--accent); }
   #frameLabel { width: 120px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #tracks { margin-top: 6px; display: none; }
+  .track { display: flex; align-items: center; gap: 8px; height: 24px; }
+  .track .tl { width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .track .lane { flex: 1; position: relative; height: 14px; background: #1b1e24; border: 1px solid var(--line); border-radius: 4px; }
+  .track .clip { position: absolute; top: 0; bottom: 0; border-radius: 3px; cursor: grab; opacity: .85; touch-action: none; }
+  .track .clip:active { cursor: grabbing; opacity: 1; }
+  .track .head { position: absolute; top: -3px; bottom: -3px; width: 1px; background: #e6e8ec; pointer-events: none; }
+  .track input { width: 62px; }
+  .track small { color: var(--dim); width: 14px; }
   #chart { width: 100%; height: 130px; display: block; margin-top: 4px; cursor: crosshair; }
   #profile { width: 100%; height: 56px; display: block; margin-top: 6px; }
   @media (max-width: 860px) { main { grid-template-columns: 1fr; grid-template-rows: auto 70vh; } aside { border-right: none; border-bottom: 1px solid var(--line); } }
@@ -142,6 +151,7 @@
           <option value="camera">Camera looks along forward axis</option>
         </select></div>
       <div class="row"><label for="yaw">Extra turn (°)</label><input type="number" id="yaw" step="5" value="0"></div>
+      <div class="row"><label id="moveInfo">Drag a person in the 3D view to move them on the floor.</label><button id="resetMoves">Reset</button></div>
     </section>
 
     <section class="card" id="resultCard" hidden>
@@ -178,6 +188,7 @@
     </div>
     <div class="time">
       <div class="ctl"><button id="play" disabled>Play</button><input type="range" id="scrub" min="0" max="0" value="0" disabled><span id="frameLabel">–</span></div>
+      <div id="tracks" title="One bar per file. Drag a bar, or type a number of frames, to start that person earlier or later."></div>
       <canvas id="chart" title="Lowest point of the body above the floor, per frame. Click to jump to a frame."></canvas>
     </div>
   </div>
