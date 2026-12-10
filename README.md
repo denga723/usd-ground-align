@@ -46,6 +46,9 @@ most of the body over the clip, never down its length. **Blue mesh** (top right)
 plain preview look: grey background, every mesh in the same opaque blue, and nothing else in the
 picture.
 
+**Export video**, next to it, records the whole clip from the current view in one click and
+downloads an `.mp4` (1280 px wide, the clip's own frame rate, every frame). Click again to stop.
+
 ### Moving and re-timing people
 
 - **Click a person** in the 3D view to select them. A move gizmo appears on the floor under them,

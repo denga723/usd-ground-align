@@ -42,7 +42,7 @@ function setRowMatrix(obj, m) { obj.matrixAutoUpdate = false; obj.matrix.fromArr
 
 function resize() {
   const w = view.clientWidth, h = view.clientHeight;
-  if (!w || !h) return;
+  if (!w || !h || S.recording) return;   // a recording keeps its own picture size
   renderer.setSize(w, h, false);
   renderer.domElement.style.width = w + 'px'; renderer.domElement.style.height = h + 'px';
   cam3.aspect = w / h; cam3.updateProjectionMatrix();
@@ -268,6 +268,7 @@ function setView(mode) {
 
 function tick(now) {
   requestAnimationFrame(tick);
+  if (S.recording) return;   // the recorder draws the frames itself
   if (S.playing && S.ctx && S.times.length > 1) {
     const dt = (now - (S.lastT || now)) / 1000; S.lastT = now; S.acc = (S.acc || 0) + dt * S.ctx.fps;
     if (S.acc >= 1) { const step = Math.floor(S.acc); S.acc -= step; S.frame = (S.frame + step) % S.times.length; updateFrame(); }
@@ -395,7 +396,7 @@ async function rebuild(autoFit) {
   $('peopleCard').hidden = S.bakes.length < 2;
   $('placeTitle').textContent = (S.bakes.length < 2 ? '3' : '4') + ' · Placement';
   $('resultTitle').textContent = (S.bakes.length < 2 ? '4' : '5') + ' · Result';
-  $('play').disabled = $('scrub').disabled = !has;
+  $('play').disabled = $('scrub').disabled = $('recVideo').disabled = !has;
   // file list
   const ul = $('fileList'); ul.innerHTML = '';
   S.bakes.forEach((bk, i) => { bk.color = COLORS[i % COLORS.length]; });
@@ -741,6 +742,74 @@ function download(blob, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
+// ---------------------------------------------------------------- video export
+// Records the whole clip from the current view, frame by frame (never in real time, so no frame is
+// dropped), and returns it as a video file. H.264 in an .mp4 where the browser can encode it,
+// otherwise the browser's own recorder.
+const MUXER_URL = 'https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.2/build/mp4-muxer.mjs';
+async function renderVideo() {
+  const fps = S.ctx.fps, n = S.times.length, state = S.recording = { cancel: false };
+  // 1280 wide; the shot camera keeps its own shape, other views keep the shape of the viewport
+  const ci = camItem();
+  let aspect = view.clientWidth / Math.max(1, view.clientHeight);
+  if (S.viewMode === 'camera' && ci) { const c = ci.scene.cameras[0]; aspect = c.horizontalAperture / c.verticalAperture; }
+  const W = 1280, H = Math.max(2, Math.round(W / aspect / 2) * 2);
+  const wasPlaying = S.playing, frame0 = S.frame, pr = renderer.getPixelRatio();
+  S.playing = false; select(-1);
+  let blob = null, ext = 'mp4';
+  try {
+    renderer.domElement.style.objectFit = 'contain';   // keeps the picture's shape on screen while it records
+    renderer.setPixelRatio(1); renderer.setSize(W, H, false); cam3.aspect = W / H; cam3.updateProjectionMatrix();
+    const draw = (i) => { S.frame = i; updateFrame(); updateGizmo(); renderer.render(scene3, cam3); };
+    const config = { codec: 'avc1.640028', width: W, height: H, bitrate: 10e6, framerate: fps };
+    let mux = null, direct = typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
+    if (direct) { try { direct = (await VideoEncoder.isConfigSupported(config)).supported; } catch { direct = false; } }
+    if (direct) { try { mux = await import(MUXER_URL); } catch { direct = false; } }
+    if (direct) {
+      const muxer = new mux.Muxer({ target: new mux.ArrayBufferTarget(), video: { codec: 'avc', width: W, height: H, frameRate: fps }, fastStart: 'in-memory' });
+      let failed = null;
+      const enc = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: (e) => { failed = e; } });
+      enc.configure(config);
+      for (let i = 0; i < n && !state.cancel && !failed; i++) {
+        draw(i);
+        const frame = new VideoFrame(renderer.domElement, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
+        enc.encode(frame, { keyFrame: i % Math.max(1, Math.round(fps * 2)) === 0 }); frame.close();
+        if (i % 4 === 0 || enc.encodeQueueSize > 6) { setBusy(`Recording video… ${Math.round(100 * i / n)}%`); await yieldUI(); while (enc.encodeQueueSize > 6 && !failed) await yieldUI(); }
+      }
+      if (failed) throw failed;
+      if (!state.cancel) { await enc.flush(); muxer.finalize(); blob = new Blob([muxer.target.buffer], { type: 'video/mp4' }); }
+      enc.close();
+    } else {
+      const type = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm'].find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t));
+      if (!type) throw new Error('this browser cannot record video');
+      ext = type.startsWith('video/mp4') ? 'mp4' : 'webm';
+      const stream = renderer.domElement.captureStream(0), track = stream.getVideoTracks()[0], parts = [];
+      const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 10e6 });
+      rec.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
+      const stopped = new Promise((r) => { rec.onstop = r; });
+      rec.start();
+      const t0 = performance.now();   // this recorder stamps frames by the clock, so each frame waits for its own time
+      for (let i = 0; i < n && !state.cancel; i++) { draw(i); track.requestFrame(); setBusy(`Recording video… ${Math.round(100 * i / n)}%`); await new Promise((r) => setTimeout(r, Math.max(0, t0 + (i + 1) * 1000 / fps - performance.now()))); }
+      rec.stop(); await stopped; track.stop();
+      if (!state.cancel) blob = new Blob(parts, { type });
+    }
+  } finally {
+    renderer.setPixelRatio(pr); S.recording = null; resize();
+    S.frame = Math.min(frame0, S.times.length - 1); updateFrame(); S.playing = wasPlaying; setBusy('');
+  }
+  return blob ? { blob, ext, width: W, height: H, frames: n, fps } : null;
+}
+$('recVideo').onclick = async () => {
+  if (S.recording) { S.recording.cancel = true; return; }   // second click stops
+  if (!S.bakes.length || S.busy) return;
+  const btn = $('recVideo'); btn.textContent = 'Stop'; btn.classList.add('on');
+  try {
+    const v = await renderVideo();
+    if (v) download(v.blob, outputBase().replace(/_grounded$/, '') + (S.blue ? '_blue_mesh.' : '_preview.') + v.ext);
+  } catch (err) { console.error(err); msg('resultMsgs', 'bad', 'Video export failed: ' + err.message); }
+  finally { btn.textContent = 'Export video'; btn.classList.remove('on'); }
+};
+
 $('saveUsda').onclick = () => {
   if (!S.sol) return;
   const { text, warnings } = layerText();
@@ -804,5 +873,5 @@ if (q) (async () => {
 }
 
 resize();
-S.api = { updateFrame, updateTrails, setView, applySolve, setBefore, drawChart, resize, renderer, scene3, cam3, setOffset, select, gizmo, setBlue, lights: { hemi, sun, headLight } };
+S.api = { updateFrame, updateTrails, setView, applySolve, setBefore, drawChart, resize, renderer, scene3, cam3, setOffset, select, gizmo, setBlue, renderVideo, lights: { hemi, sun, headLight } };
 window.__app = S; // for debugging in the console
