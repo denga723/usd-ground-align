@@ -37,6 +37,13 @@ where the floor is. Three ways to deal with it:
 | **Move up / down** | Keeps size and tracked distance, moves the person straight onto the floor. |
 | **Off** | Keeps everything exactly as tracked. Only the reference person is guaranteed to touch the floor. |
 
+### Views
+
+The toolbar has the usual views plus two extras. **Best side** looks from the side that shows the
+most of the body over the clip, never down its length. **Blue mesh** (top right) switches to a
+plain preview look: grey background, every mesh in the same opaque blue, and nothing else in the
+picture.
+
 ### Moving and re-timing people
 
 - **Click a person** in the 3D view to select them. A move gizmo appears on the floor under them,

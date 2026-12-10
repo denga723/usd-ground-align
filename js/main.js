@@ -7,13 +7,14 @@ import { buildLayer, buildUsdz } from './export.js';
 const $ = (id) => document.getElementById(id);
 const COLORS = [0x5ab0ff, 0xffb35a, 0xc58cff, 0x7fe0a0, 0xff8fa3, 0xe6d36a];
 const css = (c) => '#' + c.toString(16).padStart(6, '0');
+const BLUE_MESH = 0x2f8fe6, BLUE_BG = 0x808080, DARK_BG = 0x14161a, BLUE_LIGHT = { hemi: 1.0, head: 2.6 };
 const GOOD = new THREE.Color(0x63d188), BAD = new THREE.Color(0xef6b6b), AIR = new THREE.Color(0x7d8594);
 
 const S = {
   items: [],      // { file, scene, name }
   bakes: [],      // bakePerson() results, plus .item .label .color .obj
   ctx: null, fit: null, sol: null,
-  times: [], frame: 0, playing: false, before: false, busy: false, viewMode: 'persp', selected: -1,
+  times: [], frame: 0, playing: false, before: false, busy: false, viewMode: 'persp', selected: -1, blue: false,
 };
 
 // ---------------------------------------------------------------- viewer
@@ -25,8 +26,11 @@ const scene3 = new THREE.Scene();
 scene3.background = new THREE.Color(0x14161a);
 const cam3 = new THREE.PerspectiveCamera(40, 1, 0.02, 500);
 cam3.position.set(4, 2, 4);
-scene3.add(new THREE.HemisphereLight(0xffffff, 0x30343c, 1.6));
+const hemi = new THREE.HemisphereLight(0xffffff, 0x30343c, 1.6); scene3.add(hemi);
 const sun = new THREE.DirectionalLight(0xffffff, 1.4); sun.position.set(3, 6, 4); scene3.add(sun);
+// a light that travels with the viewer, used by the blue mesh look so the side you look at is lit
+const headLight = new THREE.DirectionalLight(0xffffff, 0); headLight.position.set(0.35, 0.5, 0); headLight.target.position.set(0, 0, -1);
+cam3.add(headLight, headLight.target); scene3.add(cam3);
 const world = new THREE.Group(); scene3.add(world);   // everything below is in stage units
 const ground = new THREE.Group(); world.add(ground);
 const shotCam = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xe6e8ec })); world.add(shotCam);
@@ -114,20 +118,20 @@ function updateFrame() {
     setRowMatrix(o.group, M);
     bk.person.skinMatrices(f, o.skin);
     if (o.mesh) {
-      o.mesh.visible = $('showMesh').checked;
+      o.mesh.visible = S.blue || $('showMesh').checked;
       if (o.mesh.visible) {
         const pos = o.mesh.geometry.attributes.position;
         skinMesh(o.srcMesh, o.skin, pos.array); pos.needsUpdate = true;
         o.mesh.geometry.computeVertexNormals();
       }
     }
-    o.skel.visible = $('showSkel').checked || !o.mesh;
+    o.skel.visible = S.blue ? !o.mesh : ($('showSkel').checked || !o.mesh);
     if (o.skel.visible) {
       const jw = bk.person._jw, pos = o.skel.geometry.attributes.position, a = pos.array;
       for (let k = 0; k < o.bones.length; k++) { const j = o.bones[k] * 16; a[k * 3] = jw[j + 12]; a[k * 3 + 1] = jw[j + 13]; a[k * 3 + 2] = jw[j + 14]; }
       pos.needsUpdate = true;
     }
-    const show = $('showContacts').checked && !!S.sol;
+    const show = !S.blue && $('showContacts').checked && !!S.sol;
     o.trail.visible = show; o.marker.visible = show;
     if (show) {
       const b = f * bk.V * 3 + bk.arg[f] * 3;
@@ -138,7 +142,8 @@ function updateFrame() {
   });
   // shot camera frustum
   const ci = camItem(), sc = ci?.scene, cam = sc?.cameras[0];
-  shotCam.visible = !!cam && S.viewMode !== 'camera';
+  shotCam.visible = !!cam && S.viewMode !== 'camera' && !S.blue;
+  ground.visible = !S.blue;
   if (cam) {
     const t = Math.min(sc.end, Math.max(sc.start, S.times[S.frame] - ci.offset));
     const m = mat.mul(cam.world(t), sceneMatrix());
@@ -436,7 +441,7 @@ async function rebuild(autoFit) {
   world.scale.setScalar(st.metersPerUnit);
   buildGround(S.ctx.unit, st.upAxis);
   for (const bk of S.bakes) { if (bk.obj) disposePersonObjects(bk.obj); bk.obj = buildPersonObjects(bk); }
-  S.selected = -1; orientGizmo();
+  S.selected = -1; orientGizmo(); setBlue(S.blue);
   // people controls
   const ref = $('reference'), keep = ref.value; ref.innerHTML = '';
   S.bakes.forEach((bk, i) => { const o = document.createElement('option'); o.value = i; o.textContent = bk.label; ref.appendChild(o); });
@@ -621,6 +626,23 @@ function updateGizmo() {
   center.quaternion.copy(cam3.quaternion);                                         // the ring faces the viewer
   gizmo.visible = true;
 }
+// Blue mesh mode: a plain preview look. Grey background, every mesh in the same opaque blue,
+// and nothing else in the picture (no grid, skeleton, contact points or camera outline).
+function setBlue(on) {
+  S.blue = !!on;
+  $('blueMode').classList.toggle('on', S.blue);
+  scene3.background.set(S.blue ? BLUE_BG : DARK_BG);
+  hemi.intensity = S.blue ? BLUE_LIGHT.hemi : 1.6; sun.intensity = S.blue ? 0 : 1.4; headLight.intensity = S.blue ? BLUE_LIGHT.head : 0;
+  for (const bk of S.bakes) {
+    const m = bk.obj && bk.obj.mesh; if (!m) continue;
+    m.material.color.set(S.blue ? BLUE_MESH : bk.color);
+    m.material.transparent = !S.blue; m.material.opacity = S.blue ? 1 : 0.88; m.material.roughness = S.blue ? 0.85 : 0.75;
+    m.material.needsUpdate = true;
+  }
+  $('legend').style.display = S.blue || !S.bakes.length ? 'none' : 'block';
+  if (S.blue && S.selected >= 0) select(-1);
+  if (S.bakes.length && S.ctx) updateFrame();
+}
 function select(i) {
   S.selected = i;
   S.bakes.forEach((bk, k) => bk.obj && bk.obj.skel.material.color.set(k === i ? HOVER : 0xffffff));
@@ -754,6 +776,7 @@ for (const id of ['showMesh', 'showSkel', 'showContacts']) $(id).addEventListene
 document.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => setView(b.dataset.view)));
 const setBefore = (v) => { S.before = v; $('vBefore').classList.toggle('on', v); $('vAfter').classList.toggle('on', !v); if (S.sol) { updateTrails(); setView(S.viewMode); } };
 $('vBefore').onclick = () => setBefore(true); $('vAfter').onclick = () => setBefore(false);
+$('blueMode').onclick = () => setBlue(!S.blue);
 $('play').onclick = () => { S.playing = !S.playing; $('play').textContent = S.playing ? 'Pause' : 'Play'; };
 $('scrub').oninput = (e) => { S.frame = +e.target.value; updateFrame(); };
 window.addEventListener('keydown', (e) => {
@@ -781,5 +804,5 @@ if (q) (async () => {
 }
 
 resize();
-S.api = { updateFrame, updateTrails, setView, applySolve, setBefore, drawChart, resize, renderer, scene3, cam3, setOffset, select, gizmo };
+S.api = { updateFrame, updateTrails, setView, applySolve, setBefore, drawChart, resize, renderer, scene3, cam3, setOffset, select, gizmo, setBlue, lights: { hemi, sun, headLight } };
 window.__app = S; // for debugging in the console
