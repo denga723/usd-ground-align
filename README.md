@@ -59,12 +59,16 @@ So the fit works on the whole body instead:
 The transform is rigid: one rotation, one move. It is stored as an extra `xformOp` on the root
 prims, so the camera stays locked to the character.
 
-### When a rigid move is not enough
+### What it does not do
 
-Trackers lose depth in unusual poses. If a planted hand slides half a metre along the camera ray
-during a handstand, no rotation fixes that. The chart makes these frames obvious (the curve dives
-below 0). Turn on **Lift frames that sink below the floor** to add a small animated offset on the
-skeleton for those frames, or repair them in your DCC.
+The camera is fixed and the floor is fixed, so the answer is **one** transform for the whole
+clip. The tool never edits the motion frame by frame.
+
+If the tracked motion itself is not consistent with a fixed floor (monocular trackers can lose
+depth in unusual poses: a planted hand sliding along the camera ray during a handstand, for
+example), the chart shows it as a curve diving below 0 and the tool tells you which share of the
+frames is affected. That is a tracking problem to fix at the source or in your DCC; hiding it with
+a per-frame offset would mean moving the floor under the character.
 
 ## Limits
 

@@ -74,7 +74,7 @@ function buildPersonObjects(bk) {
   lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(seg.length * 3), 3));
   o.skel = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.75 }));
   o.skel.frustumCulled = false; o.skel.renderOrder = 5; g.add(o.skel);
-  // contact trail and the current contact marker live in world space (they include the per-frame lift)
+  // contact trail and the current contact marker live in world space
   const tg = new THREE.BufferGeometry();
   tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(bk.F * 3), 3));
   tg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(bk.F * 3), 3));
@@ -95,9 +95,7 @@ function disposePersonObjects(o) {
 function personMatrix(i, f) {
   if (S.before || !S.sol) return mat.ident();
   const p = S.sol.people[i];
-  let m = mat.mul(p.pre, S.sol.G);
-  if (p.lift && p.lift[f]) { const up = S.ctx.basis.up, l = p.lift[f]; m = mat.mul(m, mat.translate(up[0] * l, up[1] * l, up[2] * l)); }
-  return m;
+  return mat.mul(p.pre, S.sol.G);
 }
 const sceneMatrix = () => (S.before || !S.sol ? mat.ident() : S.sol.G);
 const frameOf = (bk) => Math.min(bk.F - 1, Math.max(0, S.times[S.frame] - bk.item.scene.start));
@@ -154,7 +152,7 @@ function updateFrame() {
 
 function statusColor(i, f) {
   const p = S.sol.people[i], band = S.ctx.opts.band * S.ctx.unit;
-  const h = p.height[f] + (p.lift ? p.lift[f] : 0);
+  const h = p.height[f];
   return h < -band ? BAD : h > band ? AIR : GOOD;
 }
 
@@ -251,12 +249,9 @@ function drawChart() {
   for (let v = Math.ceil(lo / stepY) * stepY; v <= hi; v += stepY) { g.fillText(v + ' cm', L - 6, Y(v)); if (v) { g.strokeStyle = '#2a2f38'; g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(w - R, Y(v)); g.stroke(); } }
   S.bakes.forEach((bk, i) => {
     const p = S.sol.people[i], off = bk.item.scene.start - S.times[0];
-    const line = (lifted, alpha, width) => {
-      g.globalAlpha = alpha; g.strokeStyle = css(bk.color); g.lineWidth = width; g.beginPath();
-      for (let f = 0; f < bk.F; f++) { const v = (p.height[f] + (lifted && p.lift ? p.lift[f] : 0)) * toCm, x = X(f + off), y = Y(v); if (f) g.lineTo(x, y); else g.moveTo(x, y); }
-      g.stroke(); g.globalAlpha = 1;
-    };
-    if (p.lift) { line(false, 0.3, 1); line(true, 1, 1.5); } else line(false, 1, 1.5);
+    g.strokeStyle = css(bk.color); g.lineWidth = 1.5; g.beginPath();
+    for (let f = 0; f < bk.F; f++) { const x = X(f + off), y = Y(p.height[f] * toCm); if (f) g.lineTo(x, y); else g.moveTo(x, y); }
+    g.stroke();
   });
   g.strokeStyle = '#e6e8ec'; g.lineWidth = 1; g.beginPath(); g.moveTo(X(S.frame), T); g.lineTo(X(S.frame), h - B); g.stroke();
   g.fillStyle = '#9aa1ad'; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
@@ -331,7 +326,7 @@ function readOpts() {
     ...DEFAULTS,
     band: Math.max(0.005, numv('band', 2.5) / 100), maxRoll: Math.max(0, numv('maxRoll', 5)), maxPitch: Math.min(85, Math.max(5, numv('maxPitch', 60))),
     minCamHeight: Math.max(0, numv('minCam', 0.3)), heightOffset: numv('offset', 0) / 100,
-    reconcile: $('reconcile').value, reference: Math.max(0, +$('reference').value || 0), keepAbove: $('keepAbove').checked,
+    reconcile: $('reconcile').value, reference: Math.max(0, +$('reference').value || 0),
     origin: $('origin').value, yawMode: $('yawMode').value, yaw: numv('yaw', 0),
   };
 }
@@ -452,14 +447,12 @@ function applySolve(resetView) {
   $('resultMsgs').innerHTML = ''; $('fitMsgs').innerHTML = '';
   sol.people.forEach((p, i) => {
     const tr = document.createElement('tr');
-    const liftMax = p.lift ? Math.max(...p.lift) / u * 100 : 0;
     const fix = i === sol.ref ? 'ref' : sol.mode === 'scale' ? `×${p.scale.toFixed(3)}` : sol.mode === 'lift' ? `${(p.shift * 100).toFixed(1)} cm` : '–';
     const cells = [S.bakes[i].label, `${Math.round(p.stats.inBand * 100)}%`, `${Math.round(p.stats.below * 100)}%`, p.stats.worst > 0 ? `${(p.stats.worst * 100).toFixed(1)} cm` : '–'];
     if (multi) cells.push(fix);
     cells.forEach((c, k) => { const td = document.createElement('td'); td.textContent = c; if (k === 0) { td.style.color = css(S.bakes[i].color); td.style.maxWidth = '120px'; td.style.overflow = 'hidden'; td.style.textOverflow = 'ellipsis'; td.style.whiteSpace = 'nowrap'; td.title = c; } tr.appendChild(td); });
     tb.appendChild(tr);
-    if (p.stats.below > 0.05 && !S.ctx.opts.keepAbove) msg('resultMsgs', 'warn', `${S.bakes[i].label}: ${Math.round(p.stats.below * 100)}% of frames dip below the floor, by up to ${(p.stats.worst * 100).toFixed(0)} cm. Usually the tracker's depth drifts there, and no single rotation and move can fix that. Turn on "Lift frames that sink below the floor" or correct those frames in your DCC.`);
-    if (p.lift && liftMax > 0.5) msg('resultMsgs', 'good', `${S.bakes[i].label}: sinking frames are lifted by up to ${liftMax.toFixed(0)} cm (dim line in the chart = before the lift).`);
+    if (p.stats.below > 0.05) msg('resultMsgs', 'warn', `${S.bakes[i].label}: ${Math.round(p.stats.below * 100)}% of frames dip below the floor, by up to ${(p.stats.worst * 100).toFixed(0)} cm. The floor and the camera are fixed, so this comes from the tracked motion itself (usually its depth drifts in those frames). This tool does not change the motion: re-track those frames or repair them in your DCC.`);
     if (multi && i !== sol.ref && sol.mode === 'scale' && Math.abs(p.scale - 1) > 0.05) msg('resultMsgs', 'warn', `${S.bakes[i].label} is scaled by ${((p.scale - 1) * 100).toFixed(1)}% to reach the shared floor. If that looks wrong, try "Move up / down" or another reference person.`);
     if (p.consensus < 0.2) msg('resultMsgs', 'warn', `${S.bakes[i].label}: only ${Math.round(p.consensus * 100)}% of frames agree on a floor level, so this person's floor is uncertain.`);
   });
@@ -526,7 +519,7 @@ for (const ev of ['dragleave', 'drop']) window.addEventListener(ev, (e) => { e.p
 window.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files); });
 
 $('autoFit').onclick = () => runFit(false);
-for (const id of ['pitch', 'roll', 'offset', 'band', 'minCam', 'reconcile', 'reference', 'origin', 'yawMode', 'yaw', 'keepAbove']) $(id).addEventListener('change', () => applySolve(id === 'origin' || id === 'yawMode' || id === 'yaw'));
+for (const id of ['pitch', 'roll', 'offset', 'band', 'minCam', 'reconcile', 'reference', 'origin', 'yawMode', 'yaw']) $(id).addEventListener('change', () => applySolve(id === 'origin' || id === 'yawMode' || id === 'yaw'));
 for (const id of ['maxRoll', 'maxPitch']) $(id).addEventListener('change', () => runFit(false));
 for (const id of ['showMesh', 'showSkel', 'showContacts']) $(id).addEventListener('change', updateFrame);
 document.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => setView(b.dataset.view)));

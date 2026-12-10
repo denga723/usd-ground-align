@@ -195,7 +195,9 @@ export async function fitGround(bakes, ctx, tick) {
 }
 
 // Given a tilt, work out everything else: floor level per person, how each person is brought
-// onto the shared floor, the ground transform, heights over time and the optional lift.
+// onto the shared floor, the ground transform, and heights over time.
+// The floor and the camera do not move, so the answer is one fixed transform for the whole clip:
+// nothing here changes the motion from frame to frame.
 export function solve(bakes, ctx, pitch, roll) {
   const o = ctx.opts, u = ctx.unit;
   const n = normalFromTilt(ctx.basis, pitch, roll);
@@ -224,21 +226,12 @@ export function solve(bakes, ctx, pitch, roll) {
       else if (mode === 'lift' && i !== ref) height[f] = bk.m[f] + shift - dRef;
       else height[f] = bk.m[f] - dRef;
     }
-    let lift = null;
-    if (o.keepAbove) {
-      // smooth the needed lift, but never lift less than needed
-      const raw = new Float32Array(bk.F);
-      lift = new Float32Array(bk.F);
-      for (let f = 0; f < bk.F; f++) raw[f] = Math.max(0, -height[f]);
-      for (let f = 0; f < bk.F; f++) { let s = 0, ws = 0; for (let k = -6; k <= 6; k++) { const g = Math.min(bk.F - 1, Math.max(0, f + k)); const wk = Math.exp(-0.5 * (k / 2) * (k / 2)); s += wk * raw[g]; ws += wk; } lift[f] = Math.max(raw[f], s / ws); }
-      for (let f = 0; f < bk.F; f++) if (lift[f] < 1e-5 * u) lift[f] = 0;
-    }
     // statistics in metres
     const band = o.band * u;
     let inBand = 0, below = 0, above = 0, worst = 0;
     for (let f = 0; f < bk.F; f++) { const h = height[f]; if (h < -band) { below++; if (-h > worst) worst = -h; } else if (h > band) above++; else inBand++; }
     return {
-      d, scale, shift: shift / u, pre, height, lift, consensus: levels[i].consensus, score: levels[i].score,
+      d, scale, shift: shift / u, pre, height, consensus: levels[i].consensus, score: levels[i].score,
       camHeight: camH(levels[i].d) === null ? null : camH(levels[i].d) / u,
       stats: { inBand: inBand / bk.F, below: below / bk.F, above: above / bk.F, worst: worst / u },
     };
@@ -285,7 +278,6 @@ export const DEFAULTS = {
   heightOffset: 0,    // m, raise (+) or lower (-) the floor
   reconcile: 'scale', // 'scale' | 'lift' | 'none'
   reference: 0,
-  keepAbove: false,
   origin: 'character', // 'character' | 'camera' | 'keep'
   yawMode: 'keep',     // 'keep' | 'camera'
   yaw: 0,

@@ -11,7 +11,6 @@ export const identifier = (s) => { let r = s.replace(/[^A-Za-z0-9_]/g, '_'); if 
 
 export const GROUND_OP = 'xformOp:transform:groundAlign';
 const SCALE_OP = 'xformOp:transform:sharedFloor';
-const LIFT_OP = 'xformOp:translate:groundContact';
 
 // A tiny tree of "over" prims that prints itself as usda.
 class Node {
@@ -53,16 +52,6 @@ export function buildLayer(items, result, opts = {}) {
     const parent = stage.parentOf(path);
     const P = parent === '/' ? mat.ident() : stage.world(parent, frames[0]);
     const isId = sol.pre.every((v, i) => Math.abs(v - (i % 5 === 0 ? 1 : 0)) < 1e-12);
-    if (sol.lift && sol.lift.some((v) => v > 0)) {
-      // lift is along the up axis after grounding; express it in the SkelRoot's parent space
-      const X = mat.inv(mat.mul(mat.mul(P, sol.pre), G));
-      const up = opts.up;
-      const d = mat.dir(X, up[0], up[1], up[2]);
-      const rows = [];
-      for (let f = 0; f < frames.length; f++) { const l = sol.lift[f] || 0; rows.push(`    ${frames[f]}: (${num(+(d[0] * l).toFixed(6))}, ${num(+(d[1] * l).toFixed(6))}, ${num(+(d[2] * l).toFixed(6))}),`); }
-      node.lines.push(`double3 ${LIFT_OP}.timeSamples = {\n${rows.join('\n')}\n}`);
-      order.push(LIFT_OP);
-    }
     if (!isId) {
       const local = mat.mul(mat.mul(P, sol.pre), mat.inv(P));
       node.lines.push(`matrix4d ${SCALE_OP} = ${matrixText(local)}`);
