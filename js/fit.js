@@ -98,7 +98,7 @@ function evalDir(bk, n, fs, v0) {
 }
 
 // Best floor level along the current direction for one person, and how good it is.
-function bestLevel(bk, fs, sigma, flatSigma, dMax) {
+function bestLevel(bk, fs, sigma, flatSigma, dMax, dMin = -Infinity) {
   const { F, nSeg, m, w, H } = bk;
   let lo = Infinity, hi = -Infinity, count = 0;
   for (let f = 0; f < F; f += fs) { if (m[f] < lo) lo = m[f]; if (m[f] > hi) hi = m[f]; count++; }
@@ -112,7 +112,7 @@ function bestLevel(bk, fs, sigma, flatSigma, dMax) {
     for (let b = c0; b <= c1; b++) { const x = (b - c) * 0.25; acc[b] += w[f] * Math.exp(-0.5 * x * x); }
   }
   let best = -1, bi = -1;
-  for (let b = 0; b < nb; b++) { if (lo + b * step > dMax) break; if (acc[b] > best) { best = acc[b]; bi = b; } }
+  for (let b = 0; b < nb; b++) { const dd = lo + b * step; if (dd > dMax) break; if (dd < dMin) continue; if (acc[b] > best) { best = acc[b]; bi = b; } }
   if (bi < 0) return { d: dMax, consensus: 0, score: -1 };
   const d = lo + bi * step;
   // reward several body parts touching the plane at once
@@ -151,7 +151,8 @@ function scoreTilt(bakes, ctx, n, fs) {
   for (const bk of bakes) {
     evalDir(bk, n, fs, ctx.opts.stillSpeed * u / ctx.fps);
     const dMax = ctx.cam ? v3.dot(n, ctx.cam.pos) - ctx.opts.minCamHeight * u : Infinity;
-    const r = bestLevel(bk, fs, ctx.opts.band * u / 2, 0.008 * u, dMax);
+    const dMin = ctx.cam && ctx.opts.maxCamHeight > 0 ? v3.dot(n, ctx.cam.pos) - ctx.opts.maxCamHeight * u : -Infinity;
+    const r = bestLevel(bk, fs, ctx.opts.band * u / 2, 0.008 * u, dMax, dMin);
     levels.push(r);
     const cnt = Math.ceil(bk.F / fs);
     total += Math.max(r.score, 0) * cnt; frames += cnt;
@@ -195,9 +196,10 @@ export async function fitGround(bakes, ctx, tick) {
 }
 
 // Given a tilt, work out everything else: floor level per person, how each person is brought
-// onto the shared floor, the ground transform, and heights over time.
-// The floor and the camera do not move, so the answer is one fixed transform for the whole clip:
-// nothing here changes the motion from frame to frame.
+// onto the shared floor, the ground transform, heights over time, and the depth fix.
+// The floor and the camera do not move: there is one fixed ground transform for the whole clip.
+// What can be wrong from frame to frame is the tracker's guess of how far the body is from the
+// camera, and that is what the depth fix corrects (see depthFix below).
 export function solve(bakes, ctx, pitch, roll) {
   const o = ctx.opts, u = ctx.unit;
   const n = normalFromTilt(ctx.basis, pitch, roll);
@@ -218,20 +220,18 @@ export function solve(bakes, ctx, pitch, roll) {
       shift = dRef - d;
       pre = mat.translate(n[0] * shift, n[1] * shift, n[2] * shift);
     }
-    // lowest point of the body above the shared floor, per frame
-    const height = new Float32Array(bk.F);
-    const nC = ctx.cam ? v3.dot(n, ctx.cam.pos) : 0;
-    for (let f = 0; f < bk.F; f++) {
-      if (mode === 'scale' && i !== ref) height[f] = scale * bk.m[f] + (1 - scale) * nC - dRef;
-      else if (mode === 'lift' && i !== ref) height[f] = bk.m[f] + shift - dRef;
-      else height[f] = bk.m[f] - dRef;
-    }
+    // lowest point of the body above this person's floor, per frame, as tracked
+    const dT = mode === 'none' ? dRef : d, toShared = mode === 'scale' && i !== ref ? scale : 1;
+    const rawHeight = new Float32Array(bk.F), height = new Float32Array(bk.F);
+    for (let f = 0; f < bk.F; f++) rawHeight[f] = (bk.m[f] - dT) * toShared;
+    const fix = ctx.cam && o.depthFix !== 'off' ? depthFix(bk, ctx, n, dT, o.depthFix === 'always') : null;
+    for (let f = 0; f < bk.F; f++) height[f] = fix ? fix.height[f] * toShared : rawHeight[f];
     // statistics in metres
     const band = o.band * u;
     let inBand = 0, below = 0, above = 0, worst = 0;
     for (let f = 0; f < bk.F; f++) { const h = height[f]; if (h < -band) { below++; if (-h > worst) worst = -h; } else if (h > band) above++; else inBand++; }
     return {
-      d, scale, shift: shift / u, pre, height, consensus: levels[i].consensus, score: levels[i].score,
+      d, scale, shift: shift / u, pre, height, rawHeight, depth: fix ? fix.delta : null, depthMax: fix ? fix.max / u : 0, depthMoved: fix ? fix.moved : 0, consensus: levels[i].consensus, score: levels[i].score,
       camHeight: camH(levels[i].d) === null ? null : camH(levels[i].d) / u,
       stats: { inBand: inBand / bk.F, below: below / bk.F, above: above / bk.F, worst: worst / u },
     };
@@ -256,6 +256,68 @@ export function solve(bakes, ctx, pitch, roll) {
   return { n, pitch, roll, dRef, mode, ref, people, G, camHeight: ctx.cam ? (v3.dot(n, ctx.cam.pos) - dRef) / u : null };
 }
 
+// Depth fix. A monocular tracker sees where the body is in the picture, but has to guess how far
+// away it is, and that guess wanders in unusual poses. The floor gives the missing fact: a point
+// that touches the floor, seen at a known place in the picture, can only be at one distance (where
+// its line of sight meets the floor). So for every frame the body is slid along the line of sight
+// of its touching point until that point is on the floor. Camera and floor stay untouched.
+//
+// Frames whose lowest point is moving across the picture (a jump, a swinging foot) are not treated
+// as contact: they take the correction of the neighbouring contact frames, so jumps survive.
+// With always = true every frame is put on the floor.
+function depthFix(bk, ctx, n, d, always) {
+  const { P, F, V, m, arg } = bk, C = ctx.cam.pos, u = ctx.unit;
+  const H = v3.dot(n, C) - d;                      // camera height above this floor
+  const v0 = ctx.opts.stillSpeed * u / ctx.fps;    // allowed sideways motion per frame
+  const kRaw = new Float32Array(F), w = new Float32Array(F), k = new Float32Array(F);
+  const ray = (f, i) => { const o = f * V * 3 + i * 3; return [P[o] - C[0], P[o + 1] - C[1], P[o + 2] - C[2]]; };
+  for (let f = 0; f < F; f++) {
+    const h = m[f] - d;
+    kRaw[f] = H - h > 0.2 * H ? Math.min(2.5, Math.max(0.4, H / (H - h))) : 1;
+    // how fast the touching point moves across the picture, turned into a sideways speed
+    const f0 = Math.max(0, f - 1), f1 = Math.min(F - 1, f + 1);
+    if (f1 > f0) {
+      const a = ray(f0, arg[f]), b = ray(f1, arg[f]), la = Math.hypot(...a), lb = Math.hypot(...b);
+      const side = Math.hypot(a[0] / la - b[0] / lb, a[1] / la - b[1] / lb, a[2] / la - b[2] / lb) * (la + lb) / 2 / (f1 - f0);
+      w[f] = Math.exp(-(side / v0) * (side / v0));
+    } else w[f] = 1;
+  }
+  if (always) k.set(kRaw);
+  else {
+    // carry the correction of confident contact frames across the gaps, then blend
+    const ks = new Float32Array(F); let last = -1;
+    for (let f = 0; f < F; f++) if (w[f] >= 0.5) {
+      if (last < 0) for (let g = 0; g < f; g++) ks[g] = kRaw[f];
+      else for (let g = last + 1; g < f; g++) ks[g] = kRaw[last] + (kRaw[f] - kRaw[last]) * (g - last) / (f - last);
+      ks[f] = kRaw[f]; last = f;
+    }
+    if (last < 0) ks.fill(1); else for (let g = last + 1; g < F; g++) ks[g] = kRaw[last];
+    for (let f = 0; f < F; f++) {
+      let s = 0, ws = 0;
+      for (let q = -4; q <= 4; q++) { const g = Math.min(F - 1, Math.max(0, f + q)), wq = Math.exp(-0.5 * (q / 1.5) * (q / 1.5)); s += wq * ks[g]; ws += wq; }
+      const kk = w[f] * kRaw[f] + (1 - w[f]) * s / ws, h = m[f] - d;
+      k[f] = h + (kk - 1) * (h - H) < 0 ? kRaw[f] : kk;   // never leave a frame below the floor
+    }
+  }
+  // the move: slide along the touching point's line of sight; keep the sideways part smooth
+  const delta = new Float32Array(F * 3), vert = new Float32Array(F), hor = new Float32Array(F * 3), height = new Float32Array(F);
+  let max = 0, moved = 0;
+  for (let f = 0; f < F; f++) {
+    const r = ray(f, arg[f]), s = k[f] - 1, dx = s * r[0], dy = s * r[1], dz = s * r[2];
+    vert[f] = n[0] * dx + n[1] * dy + n[2] * dz;
+    hor[f * 3] = dx - vert[f] * n[0]; hor[f * 3 + 1] = dy - vert[f] * n[1]; hor[f * 3 + 2] = dz - vert[f] * n[2];
+    height[f] = m[f] - d + vert[f];
+  }
+  for (let f = 0; f < F; f++) {
+    let sx = 0, sy = 0, sz = 0, ws = 0;
+    for (let q = -5; q <= 5; q++) { const g = Math.min(F - 1, Math.max(0, f + q)), wq = Math.exp(-0.5 * (q / 2) * (q / 2)); sx += wq * hor[g * 3]; sy += wq * hor[g * 3 + 1]; sz += wq * hor[g * 3 + 2]; ws += wq; }
+    delta[f * 3] = sx / ws + vert[f] * n[0]; delta[f * 3 + 1] = sy / ws + vert[f] * n[1]; delta[f * 3 + 2] = sz / ws + vert[f] * n[2];
+    const len = Math.hypot(delta[f * 3], delta[f * 3 + 1], delta[f * 3 + 2]);
+    if (len > max) max = len; if (len > 0.03 * u) moved++;
+  }
+  return { delta, height, max, moved: moved / F };
+}
+
 // Camera summary for a scene: average position and view direction in stage space.
 export function cameraInfo(scene) {
   const cam = scene.cameras[0];
@@ -275,6 +337,8 @@ export const DEFAULTS = {
   maxPitch: 60,       // deg
   maxRoll: 5,         // deg (cameras on a tripod are nearly level)
   minCamHeight: 0.3,  // m
+  maxCamHeight: 0,    // m, 0 = no upper limit
+  depthFix: 'contact', // 'contact' | 'always' | 'off'
   heightOffset: 0,    // m, raise (+) or lower (-) the floor
   reconcile: 'scale', // 'scale' | 'lift' | 'none'
   reference: 0,

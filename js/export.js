@@ -11,6 +11,7 @@ export const identifier = (s) => { let r = s.replace(/[^A-Za-z0-9_]/g, '_'); if 
 
 export const GROUND_OP = 'xformOp:transform:groundAlign';
 const SCALE_OP = 'xformOp:transform:sharedFloor';
+const DEPTH_OP = 'xformOp:translate:depthFix';
 
 // A tiny tree of "over" prims that prints itself as usda.
 class Node {
@@ -56,6 +57,13 @@ export function buildLayer(items, result, opts = {}) {
       const local = mat.mul(mat.mul(P, sol.pre), mat.inv(P));
       node.lines.push(`matrix4d ${SCALE_OP} = ${matrixText(local)}`);
       order.push(SCALE_OP);
+    }
+    if (sol.depth && sol.depth.some((v) => Math.abs(v) > 1e-7)) {
+      // per-frame move along the camera's line of sight, given in stage space; express it in the SkelRoot's parent space
+      const Pi = mat.inv(P), rows = [];
+      for (let f = 0; f < frames.length; f++) { const d = mat.dir(Pi, sol.depth[f * 3] || 0, sol.depth[f * 3 + 1] || 0, sol.depth[f * 3 + 2] || 0); rows.push(`    ${frames[f]}: (${num(+d[0].toFixed(6))}, ${num(+d[1].toFixed(6))}, ${num(+d[2].toFixed(6))}),`); }
+      node.lines.push(`double3 ${DEPTH_OP}.timeSamples = {\n${rows.join('\n')}\n}`);
+      order.push(DEPTH_OP);
     }
     if (order.length) {
       if (existing.includes('!resetXformStack!')) warnings.push(`${path} resets its transform stack; the per-person correction may not apply.`);

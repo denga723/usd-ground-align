@@ -59,16 +59,30 @@ So the fit works on the whole body instead:
 The transform is rigid: one rotation, one move. It is stored as an extra `xformOp` on the root
 prims, so the camera stays locked to the character.
 
-### What it does not do
+### Fixing the tracked depth
 
-The camera is fixed and the floor is fixed, so the answer is **one** transform for the whole
-clip. The tool never edits the motion frame by frame.
+The camera is fixed and the floor is fixed, so there is **one** ground transform for the whole
+clip. But a tracker working from a single video only sees where the body is in the picture; how
+far away it is, is a guess, and that guess wanders in unusual poses. You can see it without any
+floor fit: a planted hand stays on the same pixel while its distance from the camera in the file
+changes by a metre. From the side, the character sinks into the floor or floats above it.
 
-If the tracked motion itself is not consistent with a fixed floor (monocular trackers can lose
-depth in unusual poses: a planted hand sliding along the camera ray during a handstand, for
-example), the chart shows it as a curve diving below 0 and the tool tells you which share of the
-frames is affected. That is a tracking problem to fix at the source or in your DCC; hiding it with
-a per-frame offset would mean moving the floor under the character.
+The floor supplies the missing fact. A point that touches the floor and is seen at a known place
+in the picture can only be at one distance: where its line of sight meets the floor. **Fix tracked
+depth** (on by default) slides the body along that line of sight, frame by frame, until its
+touching point is on the floor. The floor and the camera are not touched, and the pose is not
+touched; only the body's distance from the camera changes.
+
+- *On (keeps jumps)*: frames whose lowest point is moving across the picture (a jump, a swinging
+  foot) are not forced down; they take the correction of the neighbouring contact frames.
+- *On (always on floor)*: every frame is put on the floor.
+- *Off*: the motion stays exactly as tracked, and the chart shows where it leaves the floor.
+
+The correction is written as an animated translate on the skeleton's root prim, next to the
+ground transform, so it can be muted or removed in the DCC. Because the body is moved nearer or
+farther without being resized, it will look slightly larger or smaller through the shot camera in
+the corrected frames. If you know how high the camera was, enter the range under *Search limits*;
+the fix trusts the fitted floor, so a better floor gives a better correction.
 
 ## Limits
 

@@ -95,7 +95,9 @@ function disposePersonObjects(o) {
 function personMatrix(i, f) {
   if (S.before || !S.sol) return mat.ident();
   const p = S.sol.people[i];
-  return mat.mul(p.pre, S.sol.G);
+  let m = mat.mul(p.pre, S.sol.G);
+  if (p.depth) m = mat.mul(mat.translate(p.depth[f * 3], p.depth[f * 3 + 1], p.depth[f * 3 + 2]), m);
+  return m;
 }
 const sceneMatrix = () => (S.before || !S.sol ? mat.ident() : S.sol.G);
 const frameOf = (bk) => Math.min(bk.F - 1, Math.max(0, S.times[S.frame] - bk.item.scene.start));
@@ -239,7 +241,7 @@ function drawChart() {
   const toCm = 100 / S.ctx.unit, band = S.ctx.opts.band * 100;
   const L = 44, R = 8, T = 8, B = 16, n = S.times.length;
   let lo = -8, hi = 20;
-  S.sol.people.forEach((p) => { for (let f = 0; f < p.height.length; f++) { const v = p.height[f] * toCm; if (v < lo) lo = v; if (v > hi) hi = v; } });
+  S.sol.people.forEach((p) => { for (const a of [p.height, p.rawHeight]) for (let f = 0; f < a.length; f++) { const v = a[f] * toCm; if (v < lo) lo = v; if (v > hi) hi = v; } });
   lo = Math.max(lo, -120); hi = Math.min(hi, 120); const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
   const X = (i) => L + (w - L - R) * (n > 1 ? i / (n - 1) : 0), Y = (v) => T + (h - T - B) * (1 - (Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo));
   g.fillStyle = 'rgba(99,209,136,0.10)'; g.fillRect(L, Y(band), w - L - R, Y(-band) - Y(band));
@@ -249,9 +251,14 @@ function drawChart() {
   for (let v = Math.ceil(lo / stepY) * stepY; v <= hi; v += stepY) { g.fillText(v + ' cm', L - 6, Y(v)); if (v) { g.strokeStyle = '#2a2f38'; g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(w - R, Y(v)); g.stroke(); } }
   S.bakes.forEach((bk, i) => {
     const p = S.sol.people[i], off = bk.item.scene.start - S.times[0];
-    g.strokeStyle = css(bk.color); g.lineWidth = 1.5; g.beginPath();
-    for (let f = 0; f < bk.F; f++) { const x = X(f + off), y = Y(p.height[f] * toCm); if (f) g.lineTo(x, y); else g.moveTo(x, y); }
-    g.stroke();
+    if (!p) return;
+    const line = (a, alpha, width) => {
+      g.globalAlpha = alpha; g.strokeStyle = css(bk.color); g.lineWidth = width; g.beginPath();
+      for (let f = 0; f < bk.F; f++) { const x = X(f + off), y = Y(a[f] * toCm); if (f) g.lineTo(x, y); else g.moveTo(x, y); }
+      g.stroke(); g.globalAlpha = 1;
+    };
+    if (p.depth) line(p.rawHeight, 0.3, 1);   // as tracked
+    line(p.height, 1, 1.5);
   });
   g.strokeStyle = '#e6e8ec'; g.lineWidth = 1; g.beginPath(); g.moveTo(X(S.frame), T); g.lineTo(X(S.frame), h - B); g.stroke();
   g.fillStyle = '#9aa1ad'; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
@@ -325,7 +332,7 @@ function readOpts() {
   return {
     ...DEFAULTS,
     band: Math.max(0.005, numv('band', 2.5) / 100), maxRoll: Math.max(0, numv('maxRoll', 5)), maxPitch: Math.min(85, Math.max(5, numv('maxPitch', 60))),
-    minCamHeight: Math.max(0, numv('minCam', 0.3)), heightOffset: numv('offset', 0) / 100,
+    minCamHeight: Math.max(0, numv('minCam', 0.3)), maxCamHeight: Math.max(0, numv('maxCam', 0)), depthFix: $('depthFix').value, heightOffset: numv('offset', 0) / 100,
     reconcile: $('reconcile').value, reference: Math.max(0, +$('reference').value || 0),
     origin: $('origin').value, yawMode: $('yawMode').value, yaw: numv('yaw', 0),
   };
@@ -333,6 +340,7 @@ function readOpts() {
 
 async function rebuild(autoFit) {
   setBusy('');
+  if (autoFit) { S.sol = null; S.fit = null; }   // the old result no longer matches the loaded files
   const has = S.bakes.length > 0;
   $('empty').style.display = has ? 'none' : 'flex';
   $('legend').style.display = has ? 'block' : 'none';
@@ -360,6 +368,7 @@ async function rebuild(autoFit) {
   S.ctx = { unit: 1 / st.metersPerUnit, fps: st.timeCodesPerSecond, cam, basis: tiltBasis(st.upAxis, cam?.fwd), opts: readOpts() };
   $('pitchLabel').textContent = cam ? 'Camera looks down (°)' : 'Floor tilt, forward (°)';
   $('vCamera').disabled = !cam;
+  $('depthFix').disabled = !cam; if (!cam) $('depthFix').value = 'off';
   if (!cam) { for (const opt of $('reconcile').options) if (opt.value === 'scale') opt.disabled = true; if ($('reconcile').value === 'scale') $('reconcile').value = 'lift'; }
   // file-level notes
   for (const it of S.items) {
@@ -452,7 +461,8 @@ function applySolve(resetView) {
     if (multi) cells.push(fix);
     cells.forEach((c, k) => { const td = document.createElement('td'); td.textContent = c; if (k === 0) { td.style.color = css(S.bakes[i].color); td.style.maxWidth = '120px'; td.style.overflow = 'hidden'; td.style.textOverflow = 'ellipsis'; td.style.whiteSpace = 'nowrap'; td.title = c; } tr.appendChild(td); });
     tb.appendChild(tr);
-    if (p.stats.below > 0.05) msg('resultMsgs', 'warn', `${S.bakes[i].label}: ${Math.round(p.stats.below * 100)}% of frames dip below the floor, by up to ${(p.stats.worst * 100).toFixed(0)} cm. The floor and the camera are fixed, so this comes from the tracked motion itself (usually its depth drifts in those frames). This tool does not change the motion: re-track those frames or repair them in your DCC.`);
+    if (p.depth && p.depthMax > 0.03) msg('resultMsgs', 'good', `${S.bakes[i].label}: in ${Math.round(p.depthMoved * 100)}% of frames the body was slid along the camera's line of sight (up to ${p.depthMax.toFixed(2)} m) so its touching point sits on the floor. Floor and camera are unchanged. Dim line in the chart = as tracked.`);
+    if (p.stats.below > 0.05) msg('resultMsgs', 'warn', `${S.bakes[i].label}: ${Math.round(p.stats.below * 100)}% of frames dip below the floor, by up to ${(p.stats.worst * 100).toFixed(0)} cm. The floor and the camera are fixed, so the tracked distance from the camera is off in those frames. Turn on "Fix tracked depth" to correct it.`);
     if (multi && i !== sol.ref && sol.mode === 'scale' && Math.abs(p.scale - 1) > 0.05) msg('resultMsgs', 'warn', `${S.bakes[i].label} is scaled by ${((p.scale - 1) * 100).toFixed(1)}% to reach the shared floor. If that looks wrong, try "Move up / down" or another reference person.`);
     if (p.consensus < 0.2) msg('resultMsgs', 'warn', `${S.bakes[i].label}: only ${Math.round(p.consensus * 100)}% of frames agree on a floor level, so this person's floor is uncertain.`);
   });
@@ -519,8 +529,8 @@ for (const ev of ['dragleave', 'drop']) window.addEventListener(ev, (e) => { e.p
 window.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files); });
 
 $('autoFit').onclick = () => runFit(false);
-for (const id of ['pitch', 'roll', 'offset', 'band', 'minCam', 'reconcile', 'reference', 'origin', 'yawMode', 'yaw']) $(id).addEventListener('change', () => applySolve(id === 'origin' || id === 'yawMode' || id === 'yaw'));
-for (const id of ['maxRoll', 'maxPitch']) $(id).addEventListener('change', () => runFit(false));
+for (const id of ['pitch', 'roll', 'offset', 'band', 'depthFix', 'reconcile', 'reference', 'origin', 'yawMode', 'yaw']) $(id).addEventListener('change', () => applySolve(id === 'origin' || id === 'yawMode' || id === 'yaw'));
+for (const id of ['maxRoll', 'maxPitch', 'minCam', 'maxCam']) $(id).addEventListener('change', () => runFit(false));
 for (const id of ['showMesh', 'showSkel', 'showContacts']) $(id).addEventListener('change', updateFrame);
 document.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => setView(b.dataset.view)));
 const setBefore = (v) => { S.before = v; $('vBefore').classList.toggle('on', v); $('vAfter').classList.toggle('on', !v); if (S.sol) { updateTrails(); setView(S.viewMode); } };
