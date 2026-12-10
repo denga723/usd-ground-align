@@ -95,6 +95,7 @@ function disposePersonObjects(o) {
 function personMatrix(i, f) {
   if (S.before || !S.sol) return mat.ident();
   const p = S.sol.people[i];
+  if (!p) return mat.ident();   // files are still loading
   let m = mat.mul(p.pre, S.sol.G);
   const mv = S.bakes[i].move; if (mv[0] || mv[1] || mv[2]) m = mat.mul(m, mat.translate(mv[0], mv[1], mv[2]));
   if (p.depth) m = mat.mul(mat.translate(p.depth[f * 3], p.depth[f * 3 + 1], p.depth[f * 3 + 2]), m);
@@ -185,6 +186,40 @@ function sceneCenter() {
   }
   return { c: [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2], r: Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 };
 }
+// Horizontal direction (from the scene centre towards the viewer) that shows the most of the body
+// over the clip: the view in which the body's outline is largest, never down the length of it.
+function bodySideDirection(up, fwd, centre) {
+  const right = v3.cross(fwd, up);
+  let best = null;
+  for (let a = 0; a < 180; a += 10) {
+    const c = Math.cos(a * Math.PI / 180), s = Math.sin(a * Math.PI / 180);
+    const d = [fwd[0] * c + right[0] * s, fwd[1] * c + right[1] * s, fwd[2] * c + right[2] * s];
+    const x = v3.cross(up, d);
+    let score = 0;
+    S.bakes.forEach((bk, i) => {
+      const stepF = Math.max(1, bk.F >> 4), stepV = Math.max(1, Math.floor(bk.V / 300));
+      for (let f = 0; f < bk.F; f += stepF) {
+        const M = personMatrix(i, f);
+        let n = 0, su = 0, sv = 0, suu = 0, svv = 0, suv = 0;
+        for (let v = 0; v < bk.V; v += stepV) {
+          const o = (f * bk.V + v) * 3, p = mat.point(M, bk.P[o], bk.P[o + 1], bk.P[o + 2]);
+          const pu = p[0] * x[0] + p[1] * x[1] + p[2] * x[2], pv = p[0] * up[0] + p[1] * up[1] + p[2] * up[2];
+          n++; su += pu; sv += pv; suu += pu * pu; svv += pv * pv; suv += pu * pv;
+        }
+        const vu = suu / n - (su / n) ** 2, vv = svv / n - (sv / n) ** 2, cuv = suv / n - (su / n) * (sv / n);
+        score += Math.sqrt(Math.max(0, vu * vv - cuv * cuv));   // area of the body's outline, roughly
+      }
+    });
+    if (!best || score > best.score) best = { score, d };
+  }
+  // of the two opposite sides, take the one the shot camera is on
+  const ci = camItem();
+  if (ci) {
+    const m = mat.mul(ci.scene.cameras[0].world(ci.scene.frames[0]), sceneMatrix());
+    if ((m[12] - centre[0]) * best.d[0] + (m[13] - centre[1]) * best.d[1] + (m[14] - centre[2]) * best.d[2] < 0) best.d = best.d.map((v) => -v);
+  }
+  return best.d;
+}
 function applyShotCamera() {
   const ci = camItem(); if (!ci) return;
   const sc = ci.scene, cam = sc.cameras[0];
@@ -217,6 +252,7 @@ function setView(mode) {
   if (mode === 'side') dir = v3.add(right, up, 0.08);
   else if (mode === 'front') dir = v3.add([-fwd[0], -fwd[1], -fwd[2]], up, 0.08);
   else if (mode === 'top') dir = v3.add(up, fwd, -0.001);
+  else if (mode === 'body') dir = v3.add(bodySideDirection(up, fwd, c), up, 0.22);
   else dir = v3.add(v3.add([-fwd[0], -fwd[1], -fwd[2]], right, 0.75), up, 0.45);
   dir = v3.norm(dir);
   controls.target.set(C[0], C[1], C[2]);
