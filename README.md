@@ -71,34 +71,34 @@ So the fit works on the whole body instead:
 The transform is rigid: one rotation, one move. It is stored as an extra `xformOp` on the root
 prims, so the camera stays locked to the character.
 
-### Fixing the tracked depth
+### Stopping the drift
 
 The camera is fixed and the floor is fixed, so there is **one** ground transform for the whole
 clip. But a tracker working from a single video only sees where the body is in the picture; how
-far away it is, is a guess, and in some poses that guess drifts: a planted hand stays on the same
-pixel while its distance from the camera changes by a metre, and from the side the character
-sinks into the floor or floats above it.
+far away it is, is a guess, and that guess drifts. Measured on real clips, planted hands and feet
+slide two to five times faster along the camera's line of sight than across it, and from the side
+the character sinks into the floor, floats above it or skates.
 
-**Fix tracked depth** (on by default) takes that drift out by sliding the body along the camera's
-line of sight. It is deliberately conservative, because the tracked motion itself is good:
+The floor supplies the missing fact. A hand or foot that is planted on the floor, seen at a known
+place in the picture, can only be at one spot in space: where its line of sight meets the floor.
+**Stop drift** (on by default) shifts the whole body so that a planted point sits exactly there.
+The pose is not changed.
 
-- **Evidence.** Only a point that stays planted in the picture for *Contact must hold* seconds
-  (default 0.5) counts as touching the floor: a standing foot, a supporting hand. Spins, steps and
-  jumps, where the lowest point keeps changing, are never forced down.
-- **Carry-over.** Between planted moments the correction is carried over smoothly; across a long
-  stretch without any it fades back to "as tracked".
-- **Smoothing.** Only the slow part of the error is used (*Smoothing*, default 0.25 s), so nothing
-  jitters.
-- **Dead band.** Errors under *Leave alone under* (default 3 cm) are not corrected, so a clip that
-  already sits on the floor is not touched at all.
-- **Never downwards through the floor.** Pushing down stops at the clearance the body has around
-  that frame.
+It only acts on clear evidence:
 
-The floor, the camera and the pose are never changed; only the body's distance from the camera.
-The correction is an animated translate on the skeleton's root prim, next to the ground
-transform, so it can be muted or removed in the DCC. A moved body looks slightly larger or smaller
-through the shot camera. If you know how high the camera was, enter the range under *Search
-limits*: the fix trusts the fitted floor.
+- **Planted means planted.** A point counts only when it stays put in the picture for *Contact
+  must hold* seconds (default 0.5): a standing foot, a supporting hand. Spins, steps and jumps,
+  where the lowest point keeps changing, are never forced down.
+- **Carry-over.** Between planted moments the shift is carried over; across a long stretch
+  without any it fades back to "as tracked".
+- **Smoothing** (default 0.08 s) so a change of supporting hand or foot cannot pop.
+- **Never downwards through the floor.**
+
+What it cannot fix: motion of the planted point *in the picture* (that is what the video shows),
+and stretches with no planted point at all. The shift is an animated translate on the skeleton's
+root prim, next to the ground transform, so it can be muted or removed in the DCC. A shifted body
+looks slightly larger or smaller through the shot camera. If you know how high the camera was,
+enter the range under *Search limits*: the fix trusts the fitted floor.
 
 ## Limits
 
