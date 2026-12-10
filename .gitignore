@@ -1,0 +1,6 @@
+*.usd
+*.usdc
+*.usdz
+*.usda
+node_modules/
+.DS_Store
