@@ -224,7 +224,7 @@ export function solve(bakes, ctx, pitch, roll) {
     const dT = mode === 'none' ? dRef : d, toShared = mode === 'scale' && i !== ref ? scale : 1;
     const rawHeight = new Float32Array(bk.F), height = new Float32Array(bk.F);
     for (let f = 0; f < bk.F; f++) rawHeight[f] = (bk.m[f] - dT) * toShared;
-    const fix = ctx.cam && o.depthFix !== 'off' ? depthFix(bk, ctx, n, dT, o.depthFix === 'always') : null;
+    const fix = ctx.cam && o.depthFix !== 'off' ? depthFix(bk, ctx, n, dT) : null;
     for (let f = 0; f < bk.F; f++) height[f] = fix ? fix.height[f] * toShared : rawHeight[f];
     // statistics in metres
     const band = o.band * u;
@@ -257,65 +257,84 @@ export function solve(bakes, ctx, pitch, roll) {
 }
 
 // Depth fix. A monocular tracker sees where the body is in the picture, but has to guess how far
-// away it is, and that guess wanders in unusual poses. The floor gives the missing fact: a point
-// that touches the floor, seen at a known place in the picture, can only be at one distance (where
-// its line of sight meets the floor). So for every frame the body is slid along the line of sight
-// of its touching point until that point is on the floor. Camera and floor stay untouched.
+// away it is, and in some poses that guess drifts: the body slowly sinks into the floor or floats.
+// The fix moves the body along the camera's line of sight to take that drift out.
 //
-// Frames whose lowest point is moving across the picture (a jump, a swinging foot) are not treated
-// as contact: they take the correction of the neighbouring contact frames, so jumps survive.
-// With always = true every frame is put on the floor.
-function depthFix(bk, ctx, n, d, always) {
-  const { P, F, V, m, arg } = bk, C = ctx.cam.pos, u = ctx.unit;
-  const H = v3.dot(n, C) - d;                      // camera height above this floor
-  const v0 = ctx.opts.stillSpeed * u / ctx.fps;    // allowed sideways motion per frame
-  const kRaw = new Float32Array(F), w = new Float32Array(F), k = new Float32Array(F);
-  const ray = (f, i) => { const o = f * V * 3 + i * 3; return [P[o] - C[0], P[o + 1] - C[1], P[o + 2] - C[2]]; };
+// It is deliberately conservative, because the tracked motion itself is good. The limits:
+//  1. Evidence. Only a point that stays planted in the picture for `depthHold` seconds counts as
+//     touching the floor (a standing foot, a supporting hand). Spins, steps and jumps, where the
+//     lowest point keeps changing or travelling, tell us nothing and are never forced down.
+//  2. Between planted moments the correction is carried over smoothly; across a long stretch
+//     without any (more than `GAP` seconds) it fades back to "leave as tracked".
+//  3. Only the slow part is used (smoothed over `depthSmooth` seconds), so nothing jitters.
+//  4. Errors smaller than `depthBand` are left alone, so clips that already sit on the floor are
+//     not touched at all.
+//  5. The correction may never push the body under the floor: pushing down stops at the smallest
+//     clearance found around that frame.
+//  6. The move follows the line of sight to the floor point under the hips, which moves smoothly.
+// Floor, camera and pose are never changed.
+function depthFix(bk, ctx, n, d) {
+  const { P, F, V, m, arg, root } = bk, C = ctx.cam.pos, u = ctx.unit, o = ctx.opts;
+  const H = v3.dot(n, C) - d;                       // camera height above this floor
+  const v0 = o.stillSpeed * u / ctx.fps;            // allowed sideways motion per frame
+  const band = Math.max(0, o.depthBand) * u, sigma = Math.max(0.5, o.depthSmooth * ctx.fps);
+  const SPAN = Math.max(1, Math.round(0.125 * ctx.fps)), HOLD = Math.max(1, Math.round(o.depthHold * ctx.fps / 2)), GAP = 1.5 * ctx.fps, FADE = 0.5 * ctx.fps;
+  const h = new Float32Array(F), w = new Float32Array(F);
+  const ray = (f, i) => { const q = f * V * 3 + i * 3; return [P[q] - C[0], P[q + 1] - C[1], P[q + 2] - C[2]]; };
   for (let f = 0; f < F; f++) {
-    const h = m[f] - d;
-    kRaw[f] = H - h > 0.2 * H ? Math.min(2.5, Math.max(0.4, H / (H - h))) : 1;
-    // how fast the touching point moves across the picture, turned into a sideways speed
-    const f0 = Math.max(0, f - 1), f1 = Math.min(F - 1, f + 1);
+    h[f] = m[f] - d;
+    // how far the lowest point travels across the picture around this frame, as a sideways speed
+    const f0 = Math.max(0, f - SPAN), f1 = Math.min(F - 1, f + SPAN);
     if (f1 > f0) {
       const a = ray(f0, arg[f]), b = ray(f1, arg[f]), la = Math.hypot(...a), lb = Math.hypot(...b);
       const side = Math.hypot(a[0] / la - b[0] / lb, a[1] / la - b[1] / lb, a[2] / la - b[2] / lb) * (la + lb) / 2 / (f1 - f0);
       w[f] = Math.exp(-(side / v0) * (side / v0));
     } else w[f] = 1;
   }
-  if (always) k.set(kRaw);
-  else {
-    // carry the correction of confident contact frames across the gaps, then blend
-    const ks = new Float32Array(F); let last = -1;
-    for (let f = 0; f < F; f++) if (w[f] >= 0.5) {
-      if (last < 0) for (let g = 0; g < f; g++) ks[g] = kRaw[f];
-      else for (let g = last + 1; g < f; g++) ks[g] = kRaw[last] + (kRaw[f] - kRaw[last]) * (g - last) / (f - last);
-      ks[f] = kRaw[f]; last = f;
-    }
-    if (last < 0) ks.fill(1); else for (let g = last + 1; g < F; g++) ks[g] = kRaw[last];
+  // 1. planted = still on average over the whole hold time, not just at this instant
+  const planted = [];
+  for (let f = 0; f < F; f++) {
+    let sum = 0, cnt = 0;
+    for (let q = -HOLD; q <= HOLD; q++) { const g = f + q; if (g < 0 || g >= F) continue; sum += w[g]; cnt++; }
+    if (w[f] >= 0.5 && sum / cnt >= 0.75) planted.push(f);
+  }
+  const delta = new Float32Array(F * 3), height = new Float32Array(F), raw = new Float32Array(F);
+  if (planted.length) {
+    // 2. carry the error of planted frames across the gaps; fade out inside long gaps
+    let k = 0;
     for (let f = 0; f < F; f++) {
-      let s = 0, ws = 0;
-      for (let q = -4; q <= 4; q++) { const g = Math.min(F - 1, Math.max(0, f + q)), wq = Math.exp(-0.5 * (q / 1.5) * (q / 1.5)); s += wq * ks[g]; ws += wq; }
-      const kk = w[f] * kRaw[f] + (1 - w[f]) * s / ws, h = m[f] - d;
-      k[f] = h + (kk - 1) * (h - H) < 0 ? kRaw[f] : kk;   // never leave a frame below the floor
+      while (k + 1 < planted.length && planted[k + 1] <= f) k++;
+      const a = planted[k], b = planted[Math.min(k + 1, planted.length - 1)];
+      if (f <= planted[0]) raw[f] = h[planted[0]] * Math.max(0, 1 - Math.max(0, planted[0] - f - FADE) / FADE);
+      else if (f >= planted[planted.length - 1]) { const e = planted[planted.length - 1]; raw[f] = h[e] * Math.max(0, 1 - Math.max(0, f - e - FADE) / FADE); }
+      else if (b === a) raw[f] = h[a];
+      else {
+        const t = (f - a) / (b - a), lin = h[a] + (h[b] - h[a]) * t;
+        const far = Math.min(f - a, b - f), keep = b - a > GAP ? Math.max(0, 1 - far / FADE) : 1;
+        raw[f] = lin * keep;
+      }
     }
   }
-  // the move: slide along the touching point's line of sight; keep the sideways part smooth
-  const delta = new Float32Array(F * 3), vert = new Float32Array(F), hor = new Float32Array(F * 3), height = new Float32Array(F);
+  // 5. clearance around each frame (lowest the body gets within the hold time), then 3, 4 and 6
+  const clear = new Float32Array(F);
+  for (let f = 0; f < F; f++) { let lo = Infinity; for (let q = -HOLD; q <= HOLD; q++) { const g = Math.min(F - 1, Math.max(0, f + q)); if (h[g] < lo) lo = h[g]; } clear[f] = Math.max(0, lo); }
+  for (let f = 0; f < F; f++) if (raw[f] > clear[f]) raw[f] = clear[f];
+  const reach = Math.ceil(sigma * 3);
   let max = 0, moved = 0;
   for (let f = 0; f < F; f++) {
-    const r = ray(f, arg[f]), s = k[f] - 1, dx = s * r[0], dy = s * r[1], dz = s * r[2];
-    vert[f] = n[0] * dx + n[1] * dy + n[2] * dz;
-    hor[f * 3] = dx - vert[f] * n[0]; hor[f * 3 + 1] = dy - vert[f] * n[1]; hor[f * 3 + 2] = dz - vert[f] * n[2];
-    height[f] = m[f] - d + vert[f];
-  }
-  for (let f = 0; f < F; f++) {
-    let sx = 0, sy = 0, sz = 0, ws = 0;
-    for (let q = -5; q <= 5; q++) { const g = Math.min(F - 1, Math.max(0, f + q)), wq = Math.exp(-0.5 * (q / 2) * (q / 2)); sx += wq * hor[g * 3]; sy += wq * hor[g * 3 + 1]; sz += wq * hor[g * 3 + 2]; ws += wq; }
-    delta[f * 3] = sx / ws + vert[f] * n[0]; delta[f * 3 + 1] = sy / ws + vert[f] * n[1]; delta[f * 3 + 2] = sz / ws + vert[f] * n[2];
+    let s = 0, ws = 0;
+    for (let q = -reach; q <= reach; q++) { const g = Math.min(F - 1, Math.max(0, f + q)), wq = Math.exp(-0.5 * (q / sigma) * (q / sigma)); s += wq * raw[g]; ws += wq; }
+    const hs = s / ws, ah = Math.abs(hs);
+    const t = band > 0 ? Math.min(1, Math.max(0, (ah - band) / band)) : 1;
+    const hc = hs * t * t * (3 - 2 * t);
+    const rx = root[f * 3], ry = root[f * 3 + 1], rz = root[f * 3 + 2], hr = n[0] * rx + n[1] * ry + n[2] * rz - d;
+    const s2 = hc / H;
+    delta[f * 3] = s2 * (rx - hr * n[0] - C[0]); delta[f * 3 + 1] = s2 * (ry - hr * n[1] - C[1]); delta[f * 3 + 2] = s2 * (rz - hr * n[2] - C[2]);
+    height[f] = h[f] - hc;
     const len = Math.hypot(delta[f * 3], delta[f * 3 + 1], delta[f * 3 + 2]);
     if (len > max) max = len; if (len > 0.03 * u) moved++;
   }
-  return { delta, height, max, moved: moved / F };
+  return { delta, height, max, moved: moved / F, planted: planted.length / F };
 }
 
 // Camera summary for a scene: average position and view direction in stage space.
@@ -338,7 +357,10 @@ export const DEFAULTS = {
   maxRoll: 5,         // deg (cameras on a tripod are nearly level)
   minCamHeight: 0.3,  // m
   maxCamHeight: 0,    // m, 0 = no upper limit
-  depthFix: 'contact', // 'contact' | 'always' | 'off'
+  depthFix: 'on',     // 'on' | 'off'
+  depthBand: 0.03,    // m, depth errors smaller than this are left alone
+  depthSmooth: 0.25,  // s, how slowly the correction may change
+  depthHold: 0.5,     // s, a point must stay planted this long to count as touching the floor
   heightOffset: 0,    // m, raise (+) or lower (-) the floor
   reconcile: 'scale', // 'scale' | 'lift' | 'none'
   reference: 0,
