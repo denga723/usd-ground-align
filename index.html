@@ -106,16 +106,16 @@
       <div class="row"><label for="roll">Roll (°)</label><input type="number" id="roll" step="0.25"></div>
       <div class="row"><label for="offset">Raise floor (cm)</label><input type="number" id="offset" step="0.5" value="0"></div>
       <div class="row"><button class="primary" id="autoFit" style="flex:1">Auto fit</button></div>
-      <div class="row"><label for="depthFix" title="A tracker sees where the body is in the picture but guesses its distance. Where that guess is off, the body floats or sinks. Where a planted hand or foot has drifted off the floor, this slides the body along the camera's line of sight to take the drift out. Spins, steps and jumps are left as tracked. Floor, camera and pose do not change.">Fix tracked depth</label>
+      <div class="row"><label for="depthFix" title="A tracker sees where the body is in the picture but guesses its distance. Where that guess is off, the body floats or sinks. A hand or foot that is planted on the floor can only be at one spot: where its line of sight meets the floor. While it is planted, the body is shifted so it sits exactly there. Spins, steps and jumps are left as tracked. Floor, camera and pose do not change.">Stop drift (pin planted points)</label>
         <select id="depthFix">
           <option value="on">On</option>
           <option value="off">Off</option>
         </select></div>
       <details>
-        <summary>Depth fix limits</summary>
+        <summary>Drift fix limits</summary>
         <div class="row"><label for="depthHold" title="A point only counts as touching the floor when it stays planted in the picture this long. Spins, steps and jumps are never forced down. Lower it to correct more, raise it to correct less.">Contact must hold (s)</label><input type="number" id="depthHold" step="0.05" min="0.1" value="0.5"></div>
-        <div class="row"><label for="depthBand" title="Errors smaller than this are left exactly as tracked.">Leave alone under (cm)</label><input type="number" id="depthBand" step="0.5" min="0" value="3"></div>
-        <div class="row"><label for="depthSmooth" title="The correction is smoothed over this time, so it cannot jitter.">Smoothing (s)</label><input type="number" id="depthSmooth" step="0.05" min="0.05" value="0.25"></div>
+        <div class="row"><label for="depthBand" title="Errors smaller than this are left exactly as tracked.">Leave alone under (cm)</label><input type="number" id="depthBand" step="0.5" min="0" value="0.5"></div>
+        <div class="row"><label for="depthSmooth" title="The shift is smoothed over this time, so a change of supporting hand or foot cannot pop.">Smoothing (s)</label><input type="number" id="depthSmooth" step="0.02" min="0.02" value="0.08"></div>
       </details>
       <canvas id="profile" title="How well each tilt explains the motion. A sharp peak means a confident fit."></canvas>
       <div id="fitMsgs"></div>
